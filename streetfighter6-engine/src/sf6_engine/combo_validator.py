@@ -222,50 +222,72 @@ def validate_combo_record(
         status = "needs_review"
         warnings.append("multi_sa_without_meter_gain")
 
-    # C-03: 派生技を持つ必殺技 (例: 豪鬼 214PP) が派生抜けのまま通常 link 接続している破綻を検知
+    # C-03 & C-04: 派生抜け検出 + 地上通常技のフレーム接続不能 / キャンセル不可技のキャンセル検出
     fmap = followup_index if followup_index is not None else build_followup_index(primary)
     starter_cond = str(combo.get("starter_condition") or "normal").lower()
+    has_launched = False
     for i in range(min(len(moves) - 1, len(ltypes))):
         lt = ltypes[i]
-        if lt != "link":
-            continue
         m1, m2 = moves[i], moves[i + 1]
         r1, r2 = resolved_rows[i], resolved_rows[i + 1]
-        if (r1.get("category") or "").lower() != "special":
-            continue
-        # 次技が Super かつ r1 が SA キャンセル可能なら link→cancel 誤記であり派生抜けではない (C-05)
-        if (r2.get("category") or "").lower() == "super":
-            cancels = {str(x).lower() for x in (r1.get("cancel_routes") or [])}
-            if any(k in cancels for k in ("super", "sa3", "sa2", "sa1", "all")):
-                continue
-        if m1 not in fmap:
-            continue
+        cat1 = (r1.get("category") or "").lower()
+        cat2 = (r2.get("category") or "").lower()
         fr1 = r1.get("frame") or {}
+        ha1_raw = str(fr1.get("hit_adv") or "")
+        if _KD_OR_SPECIAL_STATE_RE.search(ha1_raw) or cat1 == "super":
+            has_launched = True
+
+        # C-04b: キャンセル不可の地上通常技（例: ケン 5HK cancel=['-']）から cancel している破綻
+        if lt == "cancel" and cat1 == "ground_normal":
+            cancels = [str(x).strip() for x in (r1.get("cancel_routes") or []) if str(x).strip()]
+            if cancels == ["-"]:
+                status = "needs_review"
+                warnings.append(f"キャンセル不可技からのキャンセル:{m1}→{m2}")
+                continue
+
+        if lt != "link":
+            continue
+
         if i == 0 and starter_cond == "punish_counter":
-            adv_raw = str(fr1.get("punish_adv") or fr1.get("hit_adv") or "")
+            adv_raw = str(fr1.get("punish_adv") or ha1_raw)
             eff_adv = _parse_int(fr1.get("punish_adv"))
             if eff_adv is None:
-                base_ha = _parse_int(fr1.get("hit_adv"))
+                base_ha = _parse_int(ha1_raw)
                 eff_adv = (base_ha + 4) if base_ha is not None else None
         elif i == 0 and starter_cond in ("counter_hit", "counter_or_better"):
-            adv_raw = str(fr1.get("hit_adv") or "")
+            adv_raw = ha1_raw
             base_ha = _parse_int(adv_raw)
             eff_adv = (base_ha + 2) if base_ha is not None else None
         elif i >= 1 and ltypes[i - 1] in ("drive_rush_cancel", "raw_drive_rush"):
-            adv_raw = str(fr1.get("hit_adv") or "")
+            adv_raw = ha1_raw
             base_ha = _parse_int(adv_raw)
             eff_adv = (base_ha + 4) if base_ha is not None else None
         else:
-            adv_raw = str(fr1.get("hit_adv") or "")
+            adv_raw = ha1_raw
             eff_adv = _parse_int(adv_raw)
 
         if _KD_OR_SPECIAL_STATE_RE.search(adv_raw):
             continue
         st2 = _parse_int((r2.get("frame") or {}).get("startup"))
-        if eff_adv is not None and st2 is not None and eff_adv < st2:
-            status = "needs_review"
-            fup_hint = "/".join(fmap[m1][:2])
-            warnings.append(f"派生抜け疑い:{m1}({adv_raw})→{m2}(発生{st2}F) ※{fup_hint}欠落の可能性")
+        if eff_adv is None or st2 is None or eff_adv >= st2:
+            continue
+
+        # C-03: 派生技を持つ必殺技の派生抜け (例: 豪鬼 214PP(+1F) -> 4HK(12F))
+        if cat1 == "special":
+            if cat2 == "super":
+                cancels = {str(x).lower() for x in (r1.get("cancel_routes") or [])}
+                if any(k in cancels for k in ("super", "sa3", "sa2", "sa1", "all")):
+                    continue
+            if m1 in fmap:
+                status = "needs_review"
+                fup_hint = "/".join(fmap[m1][:2])
+                warnings.append(f"派生抜け疑い:{m1}({adv_raw})→{m2}(発生{st2}F) ※{fup_hint}欠落の可能性")
+        # C-04a: 地上状態での 地上通常技→地上通常技 のフレーム不能 link (例: ケン 5HP(+3F) -> 2HP(8F), '/' 誤展開)
+        # ※必殺技/SA への link 表記（cancel の誤記）および空中ジャグル中の通常技拾い（例: Ed 6HP>6HP）は除外
+        elif cat1 == "ground_normal" and cat2 == "ground_normal" and not has_launched and "~" not in m2:
+            if eff_adv + 2 < st2:
+                status = "needs_review"
+                warnings.append(f"フレーム接続不可疑い:{m1}({adv_raw})→{m2}(発生{st2}F)")
 
     return ComboValidationResult(
         status=status,

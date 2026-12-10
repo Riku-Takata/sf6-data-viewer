@@ -268,17 +268,50 @@ def _tier2_search(
     links = links_bundle.get("links") or []
     edges: dict[str, list[dict[str, Any]]] = defaultdict(list)
     verified_self_loops: set[str] = set()
+    _kd_re = re.compile(r"\b(?:H?KD|Launch|Crumple|Stagger|Spin)\b", re.IGNORECASE)
+    _num_re = re.compile(r"([+-]?\d+)")
+
+    def _p_int(val: Any) -> int | None:
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+        m = _num_re.match(str(val or "").strip())
+        return int(m.group(1)) if m else None
+
     for lk in links:
         conf = lk.get("confidence")
         if not (conf == "verified" or (include_candidates and conf == "candidate")):
             continue
-        if is_non_playable_move(miner_slug, lk.get("from", "")) or is_non_playable_move(miner_slug, lk.get("to", "")):
+        frm, to = lk.get("from", ""), lk.get("to", "")
+        if is_non_playable_move(miner_slug, frm) or is_non_playable_move(miner_slug, to):
             continue
         if not link_allowed_for_position(lk, position, link_pos_map):
             continue
-        edges[lk["from"]].append(lk)
-        if conf == "verified" and lk.get("from") == lk.get("to"):
-            verified_self_loops.add(lk["from"])
+        # 汚染リンク（'/' 誤展開由来の接続不能 ground_normal link / キャンセル不可技 cancel / 地上通常技生DR）を除外
+        r_from = primary.get(frm)
+        r_to = primary.get(to)
+        lt = lk.get("link_type", "link")
+        if r_from and (r_from.get("category") or "").lower() == "ground_normal":
+            cancels = [str(x).strip() for x in (r_from.get("cancel_routes") or []) if str(x).strip()]
+            if lt == "cancel" and cancels == ["-"]:
+                continue
+            ha_raw = str((r_from.get("frame") or {}).get("hit_adv") or "")
+            pa_raw = str((r_from.get("frame") or {}).get("punish_adv") or "")
+            is_kd = bool(_kd_re.search(ha_raw) or _kd_re.search(pa_raw))
+            if lt == "raw_drive_rush" and not is_kd:
+                continue
+            if lt == "link" and r_to and (r_to.get("category") or "").lower() == "ground_normal" and not is_kd and "~" not in to:
+                ha = _p_int(ha_raw)
+                st2 = _p_int((r_to.get("frame") or {}).get("startup"))
+                cond_ht = (lk.get("conditions") or {}).get("hit_type", "normal")
+                if ha is not None and st2 is not None:
+                    # normal ヒット辺なのに hit_adv + 2 < startup (持続当てでも届かない) → '/' 誤展開汚染辺
+                    # (例: ケン 5HP(+3) -> 2HP(8F), 5MP(+4) -> 5HP(10F))
+                    max_adv = ha + (4 if cond_ht == "punish_counter" else 2 if cond_ht == "counter_hit" else 0)
+                    if max_adv + 2 < st2:
+                        continue
+        edges[frm].append(lk)
+        if conf == "verified" and frm == to:
+            verified_self_loops.add(frm)
 
     starters = (
         [starter]
