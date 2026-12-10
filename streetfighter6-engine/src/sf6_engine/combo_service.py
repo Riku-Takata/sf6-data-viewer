@@ -12,6 +12,7 @@ from typing import Any
 from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
     clean_execution_note,
+    contains_non_playable_move,
     evaluate_opponent_compatibility,
     normalize_combo_constraints,
     position_matches,
@@ -456,7 +457,7 @@ def search_combos(
             continue
         is_exp = rt == "template_expansion"
         moves = c.get("moves") or []
-        if not moves:
+        if not moves or contains_non_playable_move(mslug, moves):
             continue
         if resolved_starter and moves[0] != resolved_starter:
             continue

@@ -38,8 +38,6 @@ _PROJECTILE_OR_INSTALL_SUPERS: frozenset[tuple[str, str]] = frozenset({
     ("ingrid", "214214P"),   # Order of the Sun
     ("yasmine", "214214P"),  # Nakatagong Lakas
     ("akuma", "214214P"),    # SA2 (壁バウンド)
-    ("akuma", "214214K"),    # SA2 (壁バウンド別表記)
-    ("akuma", "22PPP"),      # SA2 (壁バウンド別表記)
     ("ryu", "214214P"),      # SA2 (壁バウンド)
     ("chunli", "236236K"),   # SA2 (空中追撃)
     ("zangief", "236236[P]"),  # Cyclone Lariat hold

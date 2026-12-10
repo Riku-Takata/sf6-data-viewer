@@ -24,7 +24,9 @@ from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
     OpponentQueryProfile,
     clean_execution_note,
+    contains_non_playable_move,
     evaluate_opponent_compatibility,
+    is_non_playable_move,
     normalize_combo_constraints,
     position_matches,
     resolve_opponent_profile,
@@ -135,7 +137,7 @@ def _tier1_search(
             continue
         is_exp = rt == "template_expansion"
         moves = c.get("moves") or []
-        if not moves:
+        if not moves or contains_non_playable_move(c.get("character") or "", moves):
             continue
         if starter and moves[0] != starter:
             continue
@@ -256,6 +258,8 @@ def _tier2_search(
     for lk in links:
         conf = lk.get("confidence")
         if not (conf == "verified" or (include_candidates and conf == "candidate")):
+            continue
+        if is_non_playable_move(miner_slug, lk.get("from", "")) or is_non_playable_move(miner_slug, lk.get("to", "")):
             continue
         if not link_allowed_for_position(lk, position, link_pos_map):
             continue

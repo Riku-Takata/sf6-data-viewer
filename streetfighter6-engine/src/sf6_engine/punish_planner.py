@@ -23,7 +23,9 @@ from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
     OpponentQueryProfile,
     clean_execution_note,
+    contains_non_playable_move,
     evaluate_opponent_compatibility,
+    is_non_playable_move,
     normalize_combo_constraints,
     position_matches,
     resolve_opponent_profile,
@@ -390,6 +392,8 @@ def _evaluate_best_route_for_setup(
     # タイミング成立する始動技マップを構築
     allowed_starters: dict[str, int] = {}
     for notation, row in primary.items():
+        if is_non_playable_move(mslug, notation):
+            continue
         is_air = _is_air_move(notation, row)
         if starter_mode == "air":
             if not is_air:
@@ -411,7 +415,7 @@ def _evaluate_best_route_for_setup(
         if c.get("record_type") == "template":
             continue
         moves = c.get("moves") or []
-        if not moves:
+        if not moves or contains_non_playable_move(mslug, moves):
             continue
         starter = moves[0]
         if starter not in allowed_starters:

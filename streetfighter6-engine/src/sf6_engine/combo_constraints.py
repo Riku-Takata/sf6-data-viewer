@@ -132,6 +132,26 @@ class NormalizedComboConstraints:
     clean_preconditions: list[str] = field(default_factory=list)
 
 
+# イベント専用ボス（SiRN 豪鬼など）の非プレイアブル技。
+# 通常対戦のコンボ検索・リーサル・マクロ合成・確反計画から一貫して除外する。
+NON_PLAYABLE_MOVES: dict[str, frozenset[str]] = {
+    "akuma": frozenset({"214214K", "22PPP", "j.214PP"}),
+}
+
+
+def is_non_playable_move(miner_slug: str, notation: str) -> bool:
+    """イベント専用ボス技など非プレイアブル技かを判定する。"""
+    return notation in NON_PLAYABLE_MOVES.get(miner_slug.lower(), frozenset())
+
+
+def contains_non_playable_move(miner_slug: str, moves: list[str] | tuple[str, ...]) -> bool:
+    """コンボ列に非プレイアブル技が含まれるかを判定する。"""
+    banned = NON_PLAYABLE_MOVES.get(miner_slug.lower())
+    if not banned:
+        return False
+    return any(m in banned for m in moves)
+
+
 def clean_execution_note(raw_notes: Any, *, max_len: int = 160) -> str | None:
     """コンボの `notes` から Wiki 構文残骸や内部タグを除去し、実戦の実行注記（ディレイ・スイートスポット等）を返す。"""
     if not raw_notes:
