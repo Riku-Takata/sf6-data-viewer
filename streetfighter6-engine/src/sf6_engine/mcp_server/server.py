@@ -580,6 +580,54 @@ def check_lethal(
 
 
 @mcp.tool()
+def plan_punish_setup(
+    character: str,
+    punish_window_f: int | None = None,
+    blocked_character: str | None = None,
+    blocked_move: str | None = None,
+    scenario: dict | None = None,
+    current_position: str = "midscreen",
+    drive_bars: float = 6.0,
+    super_bars: int = 3,
+    prefer_ca: bool = False,
+    allow_burnout: bool = True,
+    target_hp: int | None = None,
+    hp_percent: float | None = None,
+    opponent_character: str | None = None,
+    opponent_body_size: str | None = None,
+    opponent_height: str | None = None,
+    opponent_stance: str | None = None,
+    medal_level: int | None = None,
+    include_recombination: bool = True,
+) -> dict:
+    """ガード硬直差または相手技から、即時・微歩き・前ステ・生ラッシュ・位置調整・飛び込み等の
+    複数セットアップ行動を比較する確定反撃セットアップ計画を返す (Layer A)。
+    """
+    from sf6_engine.punish_planner import plan_punish_setup as _plan_punish_setup
+
+    return _plan_punish_setup(
+        character,
+        punish_window_f=punish_window_f,
+        blocked_character=blocked_character,
+        blocked_move=blocked_move,
+        scenario=scenario,
+        current_position=current_position,
+        drive_bars=drive_bars,
+        super_bars=super_bars,
+        prefer_ca=prefer_ca,
+        allow_burnout=allow_burnout,
+        target_hp=target_hp,
+        hp_percent=hp_percent,
+        opponent_character=opponent_character,
+        opponent_body_size=opponent_body_size,
+        opponent_height=opponent_height,
+        opponent_stance=opponent_stance,
+        medal_level=medal_level,
+        include_recombination=include_recombination,
+    )
+
+
+@mcp.tool()
 def evaluate_combo_route(
     character: str,
     moves: list[str],

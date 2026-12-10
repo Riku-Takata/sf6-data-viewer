@@ -85,6 +85,22 @@ _STARTER_TOKEN_RE = re.compile(
 _ROUTE_ARROW_RE = re.compile(r"\s*(?:→|＞|>)\s*")
 _EVAL_KEYWORDS_RE = re.compile(r"ダメージ|何ダメ|火力|減る|繋がる|つながる|検算|計算|評価|コンボ")
 
+# Layer A: 確定反撃セットアップ計画 (Punish Setup Planner) 検出パターン
+_PUNISH_WINDOW_RE = re.compile(
+    r"(?:ガード(?:時|後)?\s*|硬直(?:差)?\s*)?(?:[-−ー]\s*([4-9]|[1-9]\d)|[+＋]\s*([4-9]|[1-9]\d))\s*(?:F|フレ|フレーム)",
+    re.IGNORECASE,
+)
+_PUNISH_PLAN_CUE_RE = re.compile(
+    r"(?:最大|一番減る|いちばん減る|高火力)(?:の)?(?:確反|確定反撃|コンボ|反撃|リターン|パニカン)"
+    r"|(?:確反|確定反撃)(?:コンボ|ルート|プラン|セットアップ|比較|の最大)"
+    r"|セットアップ(?:計画|比較|プラン)",
+    re.IGNORECASE,
+)
+_GUARD_CONTEXT_RE = re.compile(r"ガード|確反|確定反撃|無敵技|パニッシュ|硬直", re.IGNORECASE)
+_BLOCKED_MOVE_AFTER_NO_RE = re.compile(
+    r"^の\s*([^\s、。？?]{1,24}?)\s*(?:を|に)?(?:ガード|防|止)",
+)
+
 
 def _build_char_name_lookup() -> list[tuple[str, str]]:
     """(表示名/別名, sc_chara) を長い順で返す。"""
@@ -429,4 +445,88 @@ def deterministic_combo_search_intent(query: str) -> dict[str, Any] | None:
     }
     if starter:
         intent["starter"] = starter
+    return intent
+
+
+def deterministic_punish_plan_intent(query: str) -> dict[str, Any] | None:
+    """ガード硬直差または相手技ガードからの最大確反・セットアップ計画を決定論抽出する。
+
+    単純な単発反撃可否質問（例: 「サガットの2HKガードして反撃できる?」）には反応せず、
+    明示的なフレーム窓（例: `-36F`）または「最大/コンボ/プラン/セットアップ」語を伴う場合のみ発火する。
+    """
+    if not _GUARD_CONTEXT_RE.search(query):
+        return None
+
+    m_win = _PUNISH_WINDOW_RE.search(query)
+    has_plan_cue = bool(_PUNISH_PLAN_CUE_RE.search(query))
+    has_combo_or_lethal = bool(_COMBO_SEARCH_RE.search(query) or _LETHAL_RE.search(query))
+
+    # 明示フレーム窓あり かつ (計画語 or コンボ/リーサル語 or 確反語)
+    # もしくは 明示フレーム窓なし かつ 計画語あり (相手キャラ+技名必須)
+    if not (has_plan_cue or (m_win and (has_combo_or_lethal or "確反" in query or "反撃" in query))):
+        return None
+
+    mentions = _find_char_mentions(query)
+    if not mentions:
+        return None
+
+    punish_window_f: int | None = None
+    if m_win:
+        raw_w = m_win.group(1) or m_win.group(2)
+        if raw_w:
+            punish_window_f = int(raw_w)
+
+    punisher_sc: str | None = None
+    blocked_sc: str | None = None
+    blocked_move: str | None = None
+
+    if len(mentions) == 1:
+        # 1キャラのみ: 明示フレーム窓があればそのキャラを反撃側として扱う
+        if punish_window_f is None:
+            return None
+        punisher_sc = mentions[0][3]
+    else:
+        # 2キャラ以上: 「{A}の{技}をガード」を攻撃側、「{B}で/が」を反撃側として判別
+        for start, end, _, sc in mentions:
+            tail = query[end:]
+            m_bm = _BLOCKED_MOVE_AFTER_NO_RE.match(tail)
+            if m_bm:
+                blocked_sc = sc
+                blocked_move = m_bm.group(1).strip()
+                break
+        if blocked_sc:
+            other = next((m[3] for m in mentions if m[3] != blocked_sc), None)
+            punisher_sc = other or mentions[0][3]
+        else:
+            # 「エドでリュウの…」などの助詞手がかり
+            for start, end, _, sc in mentions:
+                tail = query[end : min(len(query), end + 4)]
+                if tail.startswith("で") or tail.startswith("側"):
+                    punisher_sc = sc
+                    break
+            if not punisher_sc:
+                punisher_sc = mentions[0][3]
+            other = next((m[3] for m in mentions if m[3] != punisher_sc), None)
+            blocked_sc = other
+
+    # フレーム窓も相手技名も取れない場合は捏造せず既存ルートへ委譲
+    if punish_window_f is None and not (blocked_sc and blocked_move):
+        return None
+    if not punisher_sc:
+        return None
+
+    params = extract_combo_lethal_params(query)
+    intent: dict[str, Any] = {
+        "intent_type": "punish_plan",
+        "chara": punisher_sc,
+        "raw_query": query,
+        **params,
+    }
+    if punish_window_f is not None:
+        intent["punish_window_f"] = punish_window_f
+    if blocked_sc:
+        intent["blocked_chara"] = blocked_sc
+        intent.setdefault("opponent_chara", blocked_sc)
+    if blocked_move:
+        intent["blocked_move"] = blocked_move
     return intent

@@ -232,6 +232,7 @@ def calculate_combo_damage(
     after_perfect_parry: bool = False,
     prefer_ca: bool = False,
     medal_level: int | None = None,
+    raw_dr_starter: bool = False,
     master_index: tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, Any] | None:
     """コンボの総ダメージおよび各技の補正・ダメージ内訳を v1.8 規則で算出する。"""
@@ -380,6 +381,8 @@ def calculate_combo_damage(
                     pending_starter_pct = int(sp)
             elif sp is not None and not di_starter:
                 pending_starter_pct = int(sp)
+            if raw_dr_starter:
+                dr_active = True
 
         inc = int(m_sc["combo_extra_hits"]) if m_sc.get("combo_extra_hits") is not None else 1
         scale_idx += inc

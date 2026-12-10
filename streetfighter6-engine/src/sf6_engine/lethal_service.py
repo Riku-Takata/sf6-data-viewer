@@ -46,6 +46,14 @@ from sf6_engine.damage_engine import (
     resolve_move_row,
     sa_cost_of,
 )
+from sf6_engine.juggle_model import (
+    MoveJuggleProfile,
+    build_link_position_map,
+    is_projectile_or_install_super,
+    is_super_terminating,
+    link_allowed_for_position,
+    step_juggle_state,
+)
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 _JUGGLE_INT_RE = re.compile(r"\[?(\d+)")
@@ -214,16 +222,19 @@ def _tier1_search(
 
 def _tier2_search(
     links_bundle: dict[str, Any],
+    combos_bundle: dict[str, Any] | None,
     master_json: dict[str, Any],
     scaling_system: dict[str, Any],
     master_index: tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]],
     jp_map: dict[str, str],
     *,
+    miner_slug: str,
     target_hp: int,
     starter: str | None,
     hit_state: str,
     drive_bars: float,
     super_bars: int,
+    position: str,
     prefer_ca: bool,
     allow_burnout: bool,
     after_perfect_parry: bool,
@@ -231,14 +242,21 @@ def _tier2_search(
     max_depth: int,
     time_budget_ms: int,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
-    """Branch-and-Bound + ジャグル状態機械によるリンクグラフ再構成探索。"""
+    """Branch-and-Bound + 多段ジャグル状態機械 + SA終了ガード + 位置別リンク制約による再構成探索。"""
     variants, primary = master_index
+    link_pos_map = build_link_position_map(combos_bundle)
     links = links_bundle.get("links") or []
     edges: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    verified_self_loops: set[str] = set()
     for lk in links:
         conf = lk.get("confidence")
-        if conf == "verified" or (include_candidates and conf == "candidate"):
-            edges[lk["from"]].append(lk)
+        if not (conf == "verified" or (include_candidates and conf == "candidate")):
+            continue
+        if not link_allowed_for_position(lk, position, link_pos_map):
+            continue
+        edges[lk["from"]].append(lk)
+        if conf == "verified" and lk.get("from") == lk.get("to"):
+            verified_self_loops.add(lk["from"])
 
     starters = (
         [starter]
@@ -248,7 +266,7 @@ def _tier2_search(
 
     hit_count: dict[str, int] = {}
     move_dmg: dict[str, int] = {}
-    juggle: dict[str, tuple[int, int, int]] = {}
+    juggle_profiles: dict[str, MoveJuggleProfile] = {}
     for notation, row in primary.items():
         hv = row.get("hit_values")
         hits = (
@@ -258,22 +276,13 @@ def _tier2_search(
         )
         hit_count[notation] = max(1, len(hits)) if hits is not None else 1
         move_dmg[notation] = sum(hits) if hits else 0
-        j = (row.get("properties") or {}).get("juggle") or {}
-        juggle[notation] = (
-            _parse_juggle_num(j.get("start")),
-            _parse_juggle_num(j.get("increase")),
-            _parse_juggle_num(j.get("limit")),
-        )
+        juggle_profiles[notation] = MoveJuggleProfile.from_master_row(row)
 
     def transition(airborne: bool, jc: int, notation: str) -> tuple[bool, int] | None:
-        start, inc, limit = juggle.get(notation, (0, 0, 0))
-        if airborne:
-            if not (start <= jc <= limit):
-                return None
-            return True, jc + inc * max(1, hit_count.get(notation, 1))
-        if limit >= 1 and inc >= 1:
-            return True, inc
-        return False, jc
+        prof = juggle_profiles.get(notation)
+        if prof is None:
+            return airborne, jc
+        return step_juggle_state(airborne, jc, prof, hit_count.get(notation, 1))
 
     normal_dmg = sorted(
         (d for n, d in move_dmg.items() if not sa_cost_of(primary.get(n))),
@@ -321,7 +330,7 @@ def _tier2_search(
             _cache[key] = res["total"] if res else None
         return _cache[key]
 
-    def once_only(notation: str, row: dict[str, Any]) -> bool:
+    def is_special_or_di(notation: str, row: dict[str, Any]) -> bool:
         return (row.get("category") or "").lower() in ("special", "super") or notation == "HPHK"
 
     def step_drive(edge: dict[str, Any], to_row: dict[str, Any]) -> float:
@@ -345,26 +354,49 @@ def _tier2_search(
 
     def feasible_edges(
         moves: list[str],
+        ltypes: list[str],
         rem_drive: float,
         super_used: int,
         supers_used: int,
         airborne: bool,
         jc: int,
-        specials_used: set[str],
+        specials_used: dict[str, int],
+        install_active: bool,
     ):
-        for e in edges.get(moves[-1], []):
+        last_mv = moves[-1]
+        last_row = resolve_move_row(last_mv, variants, primary, prefer_ca=prefer_ca)
+        # シネマティック SA (SA3/CA 等) の後ろには一切技を続けない
+        if is_super_terminating(miner_slug, last_mv, last_row):
+            return
+
+        # SF6 仕様: CH/PC 補正 (+2F/+4F) は始動1段目のみ適用。
+        # 2段目以降は通常ヒット扱い（ただし DRC/生DR 直後の通常技のみ +4F = PC 相当を許可）。
+        if len(moves) == 1:
+            eff_hit = hit_state
+        elif ltypes and ltypes[-1] in ("drive_rush_cancel", "raw_drive_rush"):
+            eff_hit = "punish_counter"
+        else:
+            eff_hit = "normal"
+
+        for e in edges.get(last_mv, []):
             to_mv = e["to"]
-            if moves.count(to_mv) >= 2:
+            # 非現実的な同一通常技の連続ループを抑制 (verified 自己ループは最大2回、設置SA中の必殺技は最大3回)
+            if to_mv == last_mv and to_mv not in verified_self_loops and not install_active:
                 continue
-            if len(moves) == 1:
-                cond = (e.get("conditions") or {}).get("hit_type", "normal")
-                if not hit_compatible(cond, hit_state):
-                    continue
-            row = resolve_move_row(to_mv, variants, primary)
+            max_repeat = 3 if (install_active and to_mv in specials_used) else 2
+            if moves.count(to_mv) >= max_repeat:
+                continue
+            cond = (e.get("conditions") or {}).get("hit_type", "normal")
+            if not hit_compatible(cond, eff_hit):
+                continue
+            row = resolve_move_row(to_mv, variants, primary, prefer_ca=prefer_ca)
             if row is None:
                 continue
-            if once_only(to_mv, row) and to_mv in specials_used:
-                continue
+            if is_special_or_di(to_mv, row):
+                # 通常は必殺技1回まで。ただし設置弾/インストールSA発動中は同一必殺技を最大3回まで許可 (例: Ed 623HPx3)
+                sp_cap = 3 if (install_active and (row.get("category") or "").lower() == "special") else 1
+                if specials_used.get(to_mv, 0) >= sp_cap:
+                    continue
             state = transition(airborne, jc, to_mv)
             if state is None:
                 continue
@@ -389,7 +421,8 @@ def _tier2_search(
         total: int | None,
         airborne: bool,
         jc: int,
-        specials_used: set[str],
+        specials_used: dict[str, int],
+        install_active: bool,
     ) -> None:
         nonlocal timed_out, node_visits
         node_visits += 1
@@ -428,16 +461,19 @@ def _tier2_search(
             return
 
         for e, row, d, next_rem_d, s, ns, state in feasible_edges(
-            moves, rem_drive, super_used, supers_used, airborne, jc, specials_used
+            moves, ltypes, rem_drive, super_used, supers_used, airborne, jc, specials_used, install_active
         ):
             nm = moves + [e["to"]]
             nlt = ltypes + [e.get("link_type", "link")]
             ntotal = eval_dmg(nm, nlt)
-            nsu = specials_used | ({e["to"]} if once_only(e["to"], row) else set())
+            nsu = dict(specials_used)
+            if is_special_or_di(e["to"], row):
+                nsu[e["to"]] = nsu.get(e["to"], 0) + 1
+            next_install = install_active or is_projectile_or_install_super(miner_slug, e["to"], row)
             step_inc = int(((row.get("scaling") or {}).get("combo_extra_hits")) or 1)
             dfs(
                 nm, nlt, drive_used + d, next_rem_d, super_used + s, supers_used + ns,
-                idx + step_inc, ntotal, state[0], state[1], nsu,
+                idx + step_inc, ntotal, state[0], state[1], nsu, next_install,
             )
             if timed_out:
                 return
@@ -445,7 +481,7 @@ def _tier2_search(
     for st_mv in starters:
         if timed_out:
             break
-        row = resolve_move_row(st_mv, variants, primary)
+        row = resolve_move_row(st_mv, variants, primary, prefer_ca=prefer_ca)
         if row is None:
             continue
         d0 = float(row.get("drive_cost") or 0.0)
@@ -456,9 +492,11 @@ def _tier2_search(
         total0 = eval_dmg([st_mv], [])
         state0 = transition(False, 0, st_mv) or (False, 0)
         inc0 = int(((row.get("scaling") or {}).get("combo_extra_hits")) or 1)
+        init_sp = {st_mv: 1} if is_special_or_di(st_mv, row) else {}
+        init_inst = is_projectile_or_install_super(miner_slug, st_mv, row)
         dfs(
             [st_mv], [], d0, rem0, s0, 1 if s0 else 0, inc0, total0,
-            state0[0], state0[1], {st_mv} if once_only(st_mv, row) else set(),
+            state0[0], state0[1], init_sp, init_inst,
         )
 
     if best["moves"]:
@@ -733,15 +771,18 @@ def check_lethal(
     if should_run_t2 and links_bundle:
         t2_best, raw_t2_lethal, t2_timed_out = _tier2_search(
             links_bundle,
+            combos_bundle,
             master_json,
             scaling,
             master_index,
             jp_map,
+            miner_slug=mslug,
             target_hp=hp_val,
             starter=resolved_starter,
             hit_state=hit_norm,
             drive_bars=drive_bars,
             super_bars=super_bars,
+            position=position,
             prefer_ca=prefer_ca,
             allow_burnout=allow_burnout,
             after_perfect_parry=after_perfect_parry,
@@ -757,15 +798,18 @@ def check_lethal(
     if include_candidates and links_bundle:
         t3_best, raw_t3_lethal, _ = _tier2_search(
             links_bundle,
+            combos_bundle,
             master_json,
             scaling,
             master_index,
             jp_map,
+            miner_slug=mslug,
             target_hp=hp_val,
             starter=resolved_starter,
             hit_state=hit_norm,
             drive_bars=drive_bars,
             super_bars=super_bars,
+            position=position,
             prefer_ca=prefer_ca,
             allow_burnout=allow_burnout,
             after_perfect_parry=after_perfect_parry,
