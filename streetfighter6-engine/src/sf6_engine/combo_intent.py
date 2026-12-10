@@ -16,7 +16,7 @@ _LETHAL_RE = re.compile(
 )
 
 _COMBO_SEARCH_RE = re.compile(
-    r"(?:最大|おすすめ|基本|安定|ノーゲージ|省エネ|画面端|端|中央|起き攻め|パニカン|カウンター|ジャスパ|ジャストパリィ|始動|からの?)?コンボ"
+    r"(?:最大|おすすめ|基本|安定|ノーゲージ|省エネ|画面端|端|中央|起き攻め|運び|入れ替え|位置入れ替え|端脱出|パニカン|カウンター|ジャスパ|ジャストパリィ|始動|からの?)?コンボ"
     r"|コンボルート",
     re.IGNORECASE,
 )
@@ -62,6 +62,8 @@ _CORNER_RE = re.compile(r"画面端|(?<!の)端(?:限定|で|コン|なら|時)?
 _MIDSCREEN_RE = re.compile(r"画面中央|中央|\bmidscreen\b", re.IGNORECASE)
 _CAND_RE = re.compile(r"候補込み|candidate", re.IGNORECASE)
 _OKI_PURPOSE_RE = re.compile(r"起き攻め|セットプレイ|ダウン|oki", re.IGNORECASE)
+_CARRY_PURPOSE_RE = re.compile(r"運び|運べる|コーナーキャリー|wall\s*carry|corner\s*carry", re.IGNORECASE)
+_SIDE_SWITCH_PURPOSE_RE = re.compile(r"位置入(?:れ)?替|入れ替え|端脱出|背負い脱出|side[- ]?switch", re.IGNORECASE)
 
 # 相手キャラ体格・身長・姿勢の明示表現
 _OPP_BIG_BODY_RE = re.compile(r"デカキャラ|大柄|当たり判定(?:が)?大き|\bbig\s*bod", re.IGNORECASE)
@@ -276,7 +278,11 @@ def extract_combo_lethal_params(query: str) -> dict[str, Any]:
     if _CAND_RE.search(query):
         params["include_candidates"] = True
 
-    if _OKI_PURPOSE_RE.search(query) and params.get("purpose") != "no_meter":
+    if _SIDE_SWITCH_PURPOSE_RE.search(query) and params.get("purpose") != "no_meter":
+        params["purpose"] = "side_switch"
+    elif _CARRY_PURPOSE_RE.search(query) and params.get("purpose") != "no_meter":
+        params["purpose"] = "carry"
+    elif _OKI_PURPOSE_RE.search(query) and params.get("purpose") != "no_meter":
         params["purpose"] = "oki"
 
     return params

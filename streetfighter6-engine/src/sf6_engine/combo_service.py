@@ -23,6 +23,7 @@ from sf6_engine.damage_engine import (
     resolve_move_row,
     sa_cost_of,
 )
+from sf6_engine.spatial_carry import estimate_combo_carry
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 DRC_COST = 3.0
@@ -501,6 +502,15 @@ def search_combos(
             continue
 
         oki = finisher_oki_summary(moves[-1], master_json, variants, primary)
+        carry = estimate_combo_carry(
+            moves,
+            ltypes,
+            master_json=master_json,
+            master_index=master_index,
+            combo_record=c,
+            constraints=nc,
+            start_position=position,
+        )
         candidates.append({
             "combo_id": c["combo_id"],
             "moves": moves,
@@ -512,7 +522,7 @@ def search_combos(
             "requires_burnout": cost["requires_burnout"],
             "starter_condition": c.get("starter_condition") or "normal",
             "position": nc.position,
-            "side_switch": nc.side_switch,
+            "side_switch": carry.side_switch,
             "preconditions": nc.clean_preconditions,
             "opponent_caution": opp_caution,
             "has_structured_opponent_meta": nc.has_structured_opponent_meta,
@@ -520,6 +530,8 @@ def search_combos(
             "expanded_from": c.get("expanded_from"),
             "medal_level": used_medal,
             "oki": oki,
+            "carry": carry.to_dict(),
+            "_carry_badge": carry.short_badge(),
         })
 
     # 登録コンボと同一ムーブ列の template_expansion を除去 (登録側を優先)
@@ -537,10 +549,20 @@ def search_combos(
                 -r["damage"],
             )
         )
-    elif position == "back_to_corner":
+    elif purpose == "carry":
+        candidates.sort(
+            key=lambda r: (
+                0 if r["carry"]["reaches_corner"] else 1,
+                -r["carry"]["estimated_carry_units"],
+                1 if r["is_template_expansion"] else 0,
+                -r["damage"],
+            )
+        )
+    elif purpose == "side_switch" or position == "back_to_corner":
         candidates.sort(
             key=lambda r: (
                 0 if r["side_switch"] else 1,
+                0 if r["carry"]["escapes_back_to_corner"] else 1,
                 1 if r["is_template_expansion"] else 0,
                 -r["damage"],
             )
@@ -590,9 +612,14 @@ def search_combos(
                 kd = r["oki"]["kd_adv"]
                 ad = r["oki"]["after_fwd_dash_adv"]
                 oki_str = f" / 締め後KD+{kd}F" + (f"(前ステ{ad:+d}F)" if ad is not None else "")
+            carry_str = (
+                f" / {r['_carry_badge']}"
+                if (purpose in ("carry", "side_switch") or r["side_switch"] or r["carry"]["reaches_corner"])
+                else ""
+            )
             lines.append(
                 f"{i}. {tag}{pos_tag}{ss_tag} {r['route']}\n"
-                f"   ダメージ: **{r['damage']}** / 消費: D{r['drive_cost']:g}・SA{r['super_cost']}{bo}{oki_str} [{r['combo_id']}]"
+                f"   ダメージ: **{r['damage']}** / 消費: D{r['drive_cost']:g}・SA{r['super_cost']}{bo}{oki_str}{carry_str} [{r['combo_id']}]"
             )
             if r["preconditions"]:
                 lines.append(f"   前提条件: {', '.join(r['preconditions'])}")
@@ -600,11 +627,15 @@ def search_combos(
                 lines.append(f"   ⚠️ 相手条件注意: {r['opponent_caution']}")
         if any(r["is_template_expansion"] for r in top):
             lines.append("※[テンプレ展開]は始動→2手目の接続のみフレーム計算由来です。")
+        if purpose in ("carry", "side_switch") and any(r["carry"]["source"] != "structured_db" for r in top):
+            lines.append("※運び距離・終了位置はDB注記および移動速度・DRC回数からの推定値です（実戦の距離はトレモで確認してください）。")
         if opp_profile.has_body_or_stance_filter and any(not r["has_structured_opponent_meta"] for r in top):
             lines.append("※相手体格・身長・姿勢の可否はDBに注記があるルートのみ自動判定しています（未記載ルートは体格依存未検証）。")
 
+    clean_top = [{k: v for k, v in r.items() if not k.startswith("_")} for r in top]
+
     return {
-        "found": bool(top),
+        "found": bool(clean_top),
         "character": cslug,
         "character_ja": char_ja,
         "starter": resolved_starter,
@@ -614,7 +645,7 @@ def search_combos(
         "excluded_by_opponent": excluded_by_opponent,
         "damage_engine": engine_ver,
         "total_matches": len(candidates),
-        "combos": top,
+        "combos": clean_top,
         "summary": "\n".join(lines),
     }
 
