@@ -54,6 +54,7 @@ from sf6_engine.juggle_model import (
     link_allowed_for_position,
     step_juggle_state,
 )
+from sf6_engine.macro_nodes import extract_macro_nodes, synthesize_macro_routes
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 _JUGGLE_INT_RE = re.compile(r"\[?(\d+)")
@@ -241,6 +242,7 @@ def _tier2_search(
     include_candidates: bool,
     max_depth: int,
     time_budget_ms: int,
+    macro_covered_supers: set[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
     """Branch-and-Bound + 多段ジャグル状態機械 + SA終了ガード + 位置別リンク制約による再構成探索。"""
     variants, primary = master_index
@@ -365,8 +367,11 @@ def _tier2_search(
     ):
         last_mv = moves[-1]
         last_row = resolve_move_row(last_mv, variants, primary, prefer_ca=prefer_ca)
-        # シネマティック SA (SA3/CA 等) の後ろには一切技を続けない
+        # シネマティック SA (SA3/CA 等) および Layer B マクロで原子的管理される SA は
+        # 素の辺単位 DFS で追撃しない（地上SA2と空中専用追撃の誤結合を防止）
         if is_super_terminating(miner_slug, last_mv, last_row):
+            return
+        if macro_covered_supers and last_mv in macro_covered_supers:
             return
 
         # SF6 仕様: CH/PC 補正 (+2F/+4F) は始動1段目のみ適用。
@@ -762,13 +767,17 @@ def check_lethal(
         and not any(r["position"] not in _CORNER_ONLY_POSITIONS for r in (t1_rec_no_bo + t1_rec_bo))
     )
 
-    # Tier 2: verified リンク再構成
+    # Tier 2: verified リンク再構成 + 設置弾/インストールSAマクロ合成 (Layer B)
     recorded_seqs = {tuple(c["moves"]) for c in (combos_bundle.get("combos") or [])}
     t2_best: dict[str, Any] = {"damage": -1, "moves": None}
     t2_lethal: list[dict[str, Any]] = []
+    t2_macro_routes: list[dict[str, Any]] = []
     t2_timed_out = False
     should_run_t2 = include_recombination and (not t1_rec_no_bo or resolved_starter is not None)
     if should_run_t2 and links_bundle:
+        macro_nodes = extract_macro_nodes(mslug, master_json, combos_bundle, master_index)
+        macro_covered_supers = {m.super_move for m in macro_nodes} if super_bars >= 1 else set()
+
         t2_best, raw_t2_lethal, t2_timed_out = _tier2_search(
             links_bundle,
             combos_bundle,
@@ -789,8 +798,58 @@ def check_lethal(
             include_candidates=False,
             max_depth=max_depth,
             time_budget_ms=time_budget_ms,
+            macro_covered_supers=macro_covered_supers,
         )
         t2_lethal = [r for r in raw_t2_lethal if tuple(r["moves"]) not in recorded_seqs]
+
+        if super_bars >= 1 and macro_nodes:
+            t2_macro_routes = synthesize_macro_routes(
+                miner_slug=mslug,
+                master_json=master_json,
+                combos_bundle=combos_bundle,
+                links_bundle=links_bundle,
+                scaling_system=scaling,
+                master_index=master_index,
+                jp_map=jp_map,
+                drive_bars=drive_bars,
+                super_bars=super_bars,
+                position=position,
+                hit_state=hit_norm,
+                starter=resolved_starter,
+                opp_profile=opp_profile,
+                prefer_ca=prefer_ca,
+                allow_burnout=allow_burnout,
+                after_perfect_parry=after_perfect_parry,
+                medal_level=medal_level,
+                existing_move_seqs=recorded_seqs,
+                time_budget_ms=min(time_budget_ms, 250),
+                top_k=max(top_k * 2, 6),
+            )
+            seen_t2 = {tuple(r["moves"]) for r in t2_lethal}
+            for mr in t2_macro_routes:
+                if mr["damage"] > t2_best.get("damage", -1):
+                    t2_best = {
+                        "damage": mr["damage"],
+                        "moves": list(mr["moves"]),
+                        "link_types": list(mr["link_types"]),
+                        "route": mr["route"],
+                        "drive_cost": mr["drive_cost"],
+                        "super_cost": mr["super_cost"],
+                        "requires_burnout": mr["requires_burnout"],
+                        "macro_source_combo_id": mr.get("macro_source_combo_id"),
+                    }
+                if mr["damage"] >= hp_val and tuple(mr["moves"]) not in seen_t2:
+                    seen_t2.add(tuple(mr["moves"]))
+                    t2_lethal.append(mr)
+            t2_lethal.sort(
+                key=lambda r: (
+                    0 if r.get("macro_source_combo_id") else 1,
+                    1 if r.get("requires_burnout") else 0,
+                    1 if r.get("opponent_caution") else 0,
+                    -r["damage"],
+                    r["drive_cost"] + r["super_cost"],
+                )
+            )
 
     # Tier 3: candidate 込み
     t3_best: dict[str, Any] = {"damage": -1, "moves": None}
@@ -869,7 +928,13 @@ def check_lethal(
         pos_tag = f"[{POSITION_LABELS_JA[r['position']]}]" if r.get("position") in _CORNER_ONLY_POSITIONS else ""
         ss_tag = "[位置入替]" if r.get("side_switch") else ""
         bo = " ※要BO" if r.get("requires_burnout") else ""
-        cid = f" [{r['combo_id']}]" if r.get("combo_id") else ""
+        cid = (
+            f" [{r['combo_id']}]"
+            if r.get("combo_id")
+            else f" [マクロ出典:{r['macro_source_combo_id']}]"
+            if r.get("macro_source_combo_id")
+            else ""
+        )
         entry_lines = [
             f"- {label}{pos_tag}{ss_tag} {r['route']}\n"
             f"  ダメージ: **{r['damage']}** / 消費: D{r['drive_cost']:g}・SA{r['super_cost']}{bo}{cid}"
@@ -897,9 +962,10 @@ def check_lethal(
             shown_entries.append(r)
             lines.extend(_fmt_entry(r, "[展開]"))
     if t2_lethal and not (t1_rec_no_bo or t1_rec_bo):
-        lines.append("\n■ verifiedリンク再構成（未登録ルート）")
+        lines.append("\n■ verifiedリンク再構成・SAマクロ合成（未登録ルート）")
         for r in t2_lethal[:top_k]:
-            lines.extend(_fmt_entry(r, "[再構成]"))
+            tag = "[SAマクロ合成]" if r.get("macro_source_combo_id") else "[再構成]"
+            lines.extend(_fmt_entry(r, tag))
 
     lines.append("\n■ 参考最大ダメージ")
     if position == "anywhere":
@@ -951,6 +1017,7 @@ def check_lethal(
         "tier1_recorded_burnout": t1_rec_bo[:top_k],
         "tier1_template_expansion": t1_exp_lethal[:top_k],
         "tier2_recombined": t2_lethal[:top_k],
+        "tier2_macro_routes": t2_macro_routes[:top_k],
         "tier2_timed_out": t2_timed_out,
         "tier3_candidates": t3_lethal[:top_k],
         "max_recorded": t1_rec[0] if t1_rec else None,
