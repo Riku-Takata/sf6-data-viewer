@@ -24,7 +24,9 @@ from typing import Any
 from sf6_engine.combo_constraints import (
     NormalizedComboConstraints,
     OpponentQueryProfile,
+    contains_non_playable_move,
     evaluate_opponent_compatibility,
+    is_non_playable_move,
     normalize_combo_constraints,
     position_matches,
 )
@@ -63,8 +65,6 @@ _MACRO_KIND_BY_SUPER: dict[tuple[str, str], tuple[str, str]] = {
     ("ingrid", "214214P"): ("install_sa2", "SA2インストール連係"),
     ("yasmine", "214214P"): ("install_sa2", "SA2インストール連係"),
     ("akuma", "214214P"): ("wall_bounce_sa2", "SA2壁バウンド追撃"),
-    ("akuma", "214214K"): ("wall_bounce_sa2", "SA2壁バウンド追撃"),
-    ("akuma", "22PPP"): ("wall_bounce_sa2", "SA2壁バウンド追撃"),
     ("ryu", "214214P"): ("wall_bounce_sa2", "SA2壁バウンド追撃"),
     ("sagat", "214214K~6"): ("wall_bounce_sa2", "SA2壁バウンド追撃"),
     ("chunli", "236236K"): ("air_followup_sa2", "SA2鳳翼扇空中追撃"),
@@ -145,7 +145,7 @@ def extract_macro_nodes(
         if c.get("record_type") in ("template", "template_expansion"):
             continue
         moves = c.get("moves") or []
-        if len(moves) < 2:
+        if len(moves) < 2 or contains_non_playable_move(slug, moves):
             continue
         ltypes = [lk.get("link_type", "link") for lk in (c.get("links") or [])]
         while len(ltypes) < len(moves) - 1:
@@ -352,6 +352,8 @@ def synthesize_macro_routes(
     verified_self_loops: set[str] = set()
     for lk in links_bundle.get("links") or []:
         if lk.get("confidence") != "verified":
+            continue
+        if is_non_playable_move(miner_slug, lk.get("from", "")) or is_non_playable_move(miner_slug, lk.get("to", "")):
             continue
         if not link_allowed_for_position(lk, position, link_pos_map):
             continue

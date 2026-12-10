@@ -127,5 +127,26 @@ class TestSagatMaxAndJuggleFixes(unittest.TestCase):
                 os.environ["SF6_KNOWLEDGE_SUBJECT_SECRET"] = saved_secret
 
 
+    def test_akuma_excludes_sirn_boss_moves_across_search_and_macros(self) -> None:
+        from sf6_engine.macro_nodes import extract_macro_nodes
+
+        res = search_combos("akuma", position="corner", drive_bars=6.0, super_bars=3, purpose="max_damage")
+        self.assertTrue(res["found"])
+        for c in res["combos"]:
+            self.assertNotIn("22PPP", c["moves"])
+            self.assertNotIn("214214K", c["moves"])
+            self.assertNotIn("j.214PP", c["moves"])
+        # Top playable normal-hit corner combo should now be Akuma-0142 (5915), not boss 22PPP (6100)
+        self.assertEqual(res["combos"][0]["combo_id"], "Akuma-0142")
+        self.assertEqual(res["combos"][0]["damage"], 5915)
+
+        m = self.store.get_master("akuma")
+        b = self.store.get_combos_bundle("akuma")
+        macros = extract_macro_nodes("akuma", m, b, build_master_index(m))
+        self.assertTrue(macros)
+        for mac in macros:
+            self.assertEqual(mac.super_move, "214214P")
+
+
 if __name__ == "__main__":
     unittest.main()
