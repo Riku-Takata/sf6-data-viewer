@@ -219,10 +219,11 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
         self.assertEqual(m1["verdict"], "NO_LETHAL")
         self.assertEqual(m5["verdict"], "LETHAL_RECORDED")
 
-        ak_corner = check_lethal("豪鬼", target_hp=4500, starter="5LP", position="corner", allow_burnout=False)
-        ak_mid = check_lethal("豪鬼", target_hp=4500, starter="5LP", position="midscreen", allow_burnout=False)
-        self.assertEqual(ak_corner["verdict"], "LETHAL_TEMPLATE_EXPANSION")
-        self.assertEqual(ak_mid["verdict"], "NO_LETHAL")
+        # 画面端限定ベンチマーク (サガット j.HK 5600: 端 sagat-0098=5748 で成立、中央不成立)
+        sg_corner = check_lethal("サガット", target_hp=5600, starter="j.HK", position="corner", allow_burnout=False)
+        sg_mid = check_lethal("サガット", target_hp=5600, starter="j.HK", position="midscreen", allow_burnout=False)
+        self.assertEqual(sg_corner["verdict"], "LETHAL_RECORDED")
+        self.assertEqual(sg_mid["verdict"], "NO_LETHAL")
 
     def test_search_combos_oki_purpose_returns_kd_info(self) -> None:
         res = search_combos("サガット", starter="2MP", purpose="oki", top_k=3)
@@ -321,12 +322,13 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
         self.assertEqual(evaluate_opponent_compatibility(nc_fut, opp_cammy)[0], "incompatible")
 
     def test_position_separation_marks_corner_only_lethal_when_position_omitted(self) -> None:
-        # 豪鬼 5LP HP4500 を位置未指定で判定しても「画面端限定」と明示される
+        # サガット j.HK HP5600 を位置未指定で判定しても「画面端限定」と明示される
         res = check_lethal(
-            "豪鬼", target_hp=4500, starter="5LP", drive_bars=6.0, super_bars=3,
+            "サガット", target_hp=5600, starter="j.HK", drive_bars=6.0, super_bars=3,
             position="anywhere", allow_burnout=False,
         )
-        self.assertEqual(res["verdict"], "LETHAL_TEMPLATE_EXPANSION")
+        self.assertEqual(res["verdict"], "LETHAL_RECORDED")
+        self.assertTrue(res["corner_only_lethal"])
         self.assertIn("画面端限定", res["verdict_ja"])
         self.assertIn("画面中央（登録最大）", res["summary"])
 

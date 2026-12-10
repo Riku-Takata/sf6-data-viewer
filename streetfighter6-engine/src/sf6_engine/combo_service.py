@@ -18,6 +18,7 @@ from sf6_engine.combo_constraints import (
     position_matches,
     resolve_opponent_profile,
 )
+from sf6_engine.combo_validator import build_followup_index, validate_combo_record
 from sf6_engine.damage_engine import (
     build_master_index,
     calculate_combo_damage,
@@ -451,6 +452,7 @@ def search_combos(
 
     candidates: list[dict[str, Any]] = []
     excluded_by_opponent = 0
+    followup_index = build_followup_index(primary)
     for c in combos_bundle.get("combos") or []:
         rt = c.get("record_type")
         if rt and rt != "template_expansion":
@@ -458,6 +460,15 @@ def search_combos(
         is_exp = rt == "template_expansion"
         moves = c.get("moves") or []
         if not moves or contains_non_playable_move(mslug, moves):
+            continue
+        vr = validate_combo_record(
+            c,
+            mslug,
+            master_index,
+            followup_index=followup_index,
+            note_max_len=110,
+        )
+        if vr.is_rejected:
             continue
         if resolved_starter and moves[0] != resolved_starter:
             continue
@@ -527,7 +538,13 @@ def search_combos(
             "position": nc.position,
             "side_switch": carry.side_switch,
             "preconditions": nc.clean_preconditions,
-            "execution_note": clean_execution_note(c.get("notes"), max_len=110),
+            "execution_note": vr.execution_note,
+            "validation_status": vr.status,
+            "validation_warnings": list(vr.warnings),
+            "source_trust": vr.source_trust,
+            "difficulty": vr.difficulty,
+            "execution_tags": list(vr.execution_tags),
+            "_difficulty_badge": vr.difficulty_badge(),
             "opponent_caution": opp_caution,
             "has_structured_opponent_meta": nc.has_structured_opponent_meta,
             "is_template_expansion": is_exp,
@@ -548,6 +565,7 @@ def search_combos(
     if purpose == "oki":
         candidates.sort(
             key=lambda r: (
+                0 if r["validation_status"] == "verified" else 1,
                 0 if (r["oki"] and (r["oki"].get("after_fwd_dash_adv") or 0) >= 0) else 1,
                 -(r["oki"]["kd_adv"] if r["oki"] else -999),
                 -r["damage"],
@@ -556,6 +574,7 @@ def search_combos(
     elif purpose == "carry":
         candidates.sort(
             key=lambda r: (
+                0 if r["validation_status"] == "verified" else 1,
                 0 if r["carry"]["reaches_corner"] else 1,
                 -r["carry"]["estimated_carry_units"],
                 1 if r["is_template_expansion"] else 0,
@@ -565,6 +584,7 @@ def search_combos(
     elif purpose == "side_switch" or position == "back_to_corner":
         candidates.sort(
             key=lambda r: (
+                0 if r["validation_status"] == "verified" else 1,
                 0 if r["side_switch"] else 1,
                 0 if r["carry"]["escapes_back_to_corner"] else 1,
                 1 if r["is_template_expansion"] else 0,
@@ -572,9 +592,10 @@ def search_combos(
             )
         )
     elif purpose == "max_damage":
-        # 最大コンボ検索では BO 覚悟ルートも含めて純粋にダメージ降順で比較（BO要否は明示表示）
+        # 最大コンボ検索では verified を最優先しつつ、BO 覚悟ルートも含めて純粋にダメージ降順で比較
         candidates.sort(
             key=lambda r: (
+                0 if r["validation_status"] == "verified" else 1,
                 -r["damage"],
                 1 if r["is_template_expansion"] else 0,
                 1 if r["requires_burnout"] else 0,
@@ -584,6 +605,7 @@ def search_combos(
     else:
         candidates.sort(
             key=lambda r: (
+                0 if r["validation_status"] == "verified" else 1,
                 1 if r["is_template_expansion"] else 0,
                 1 if r["requires_burnout"] else 0,
                 -r["damage"],
@@ -711,8 +733,10 @@ def search_combos(
         lines.append(f"該当 {len(candidates)} 件中 上位 {len(display_top)} 件（計算基準: エンジン {engine_ver}）:")
         for i, r in enumerate(display_top, 1):
             tag = "[テンプレ展開]" if r["is_template_expansion"] else "[登録]"
+            val_tag = "[⚠️要検証]" if r["validation_status"] != "verified" else ""
             pos_tag = f"[{POSITION_LABELS_JA[r['position']]}]" if r["position"] in ("corner", "near_corner", "wall_splat", "stun") else ""
             ss_tag = "[位置入替]" if r["side_switch"] else ""
+            diff_tag = f"[{r['_difficulty_badge']}]" if r.get("_difficulty_badge") else ""
             bo = " ※要BO" if r["requires_burnout"] else ""
             oki_str = ""
             if r["oki"]:
@@ -725,11 +749,13 @@ def search_combos(
                 else ""
             )
             lines.append(
-                f"{i}. {tag}{pos_tag}{ss_tag} {r['route']}\n"
+                f"{i}. {tag}{val_tag}{pos_tag}{ss_tag}{diff_tag} {r['route']}\n"
                 f"   ダメージ: **{r['damage']}** / 消費: D{r['drive_cost']:g}・SA{r['super_cost']}{bo}{oki_str}{carry_str} [{r['combo_id']}]"
             )
             if r["preconditions"]:
                 lines.append(f"   前提条件: {', '.join(r['preconditions'])}")
+            if r.get("validation_warnings"):
+                lines.append(f"   ⚠️ データ警告: {' / '.join(r['validation_warnings'])}")
             if r.get("execution_note"):
                 lines.append(f"   実行注記: {r['execution_note']}")
             if r["opponent_caution"]:

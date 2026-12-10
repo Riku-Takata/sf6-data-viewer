@@ -218,6 +218,9 @@ def is_super_terminating(miner_slug: str, notation: str, row: dict[str, Any] | N
         return False
     slug = miner_slug.lower()
     sa_lv = sa_cost_of(row)
+    if sa_lv <= 0:
+        # Blanka `Direction + P (during SA2)` 等の 0 コスト SA 中派生は終了扱いしない
+        return False
     if sa_lv >= 3:
         # SA3 / CA は Jamie の通常 SA3 を除きすべてコンボ終了
         if row.get("variant_label") == "critical_art":
