@@ -64,6 +64,7 @@ _CAND_RE = re.compile(r"候補込み|candidate", re.IGNORECASE)
 _OKI_PURPOSE_RE = re.compile(r"起き攻め|セットプレイ|ダウン|oki", re.IGNORECASE)
 _CARRY_PURPOSE_RE = re.compile(r"運び|運べる|コーナーキャリー|wall\s*carry|corner\s*carry", re.IGNORECASE)
 _SIDE_SWITCH_PURPOSE_RE = re.compile(r"位置入(?:れ)?替|入れ替え|端脱出|背負い脱出|side[- ]?switch", re.IGNORECASE)
+_MAX_DAMAGE_PURPOSE_RE = re.compile(r"最大(?:コンボ|ダメージ|火力|リターン)?|一番減る|いちばん減る|高火力", re.IGNORECASE)
 
 # 相手キャラ体格・身長・姿勢の明示表現
 _OPP_BIG_BODY_RE = re.compile(r"デカキャラ|大柄|当たり判定(?:が)?大き|\bbig\s*bod", re.IGNORECASE)
@@ -284,6 +285,9 @@ def extract_combo_lethal_params(query: str) -> dict[str, Any]:
         params["purpose"] = "carry"
     elif _OKI_PURPOSE_RE.search(query) and params.get("purpose") != "no_meter":
         params["purpose"] = "oki"
+    elif _MAX_DAMAGE_PURPOSE_RE.search(query) and params.get("purpose") != "no_meter":
+        params["purpose"] = "max_damage"
+        params.setdefault("allow_burnout", True)
 
     return params
 

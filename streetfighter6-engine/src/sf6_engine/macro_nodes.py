@@ -37,6 +37,7 @@ from sf6_engine.combo_service import (
 )
 from sf6_engine.damage_engine import (
     calculate_combo_damage,
+    drive_cost_of,
     parse_hit_list,
     resolve_move_row,
     sa_cost_of,
@@ -194,7 +195,7 @@ def extract_macro_nodes(
             if sc > 0:
                 super_count += 1
                 macro_sa_cost += sc
-            macro_d_cost += float(row.get("drive_cost") or 0.0)
+            macro_d_cost += drive_cost_of(row)
             if i > 0 and i - 1 < len(macro_links):
                 lt = macro_links[i - 1]
                 if lt == "drive_rush_cancel":
@@ -508,7 +509,7 @@ def synthesize_macro_routes(
                 continue
             step_d = (
                 (DRC_COST if lt == "drive_rush_cancel" else RAW_DR_COST if lt == "raw_drive_rush" else 0.0)
-                + float(to_row.get("drive_cost") or 0.0)
+                + drive_cost_of(to_row)
             )
             # 前段でバーンアウト済みなら以降のD消費不可、かつマクロ分の余力を軽く枝刈り
             if step_d > 0:
@@ -535,7 +536,7 @@ def synthesize_macro_routes(
         row0 = resolve_move_row(st_mv, variants, primary, prefer_ca=prefer_ca)
         if row0 is None or (row0.get("category") or "").lower() == "super":
             continue
-        d0 = float(row0.get("drive_cost") or 0.0)
+        d0 = drive_cost_of(row0)
         if d0 > 0 and (not allow_burnout and d0 > drive_bars + 1e-9):
             continue
         prof0 = juggle_profiles.get(st_mv)

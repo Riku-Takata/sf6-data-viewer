@@ -23,6 +23,7 @@ from typing import Any
 from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
     OpponentQueryProfile,
+    clean_execution_note,
     evaluate_opponent_compatibility,
     normalize_combo_constraints,
     position_matches,
@@ -42,6 +43,7 @@ from sf6_engine.combo_service import (
 from sf6_engine.damage_engine import (
     build_master_index,
     calculate_combo_damage,
+    drive_cost_of,
     parse_hit_list,
     resolve_move_row,
     sa_cost_of,
@@ -200,6 +202,7 @@ def _tier1_search(
             "position": nc.position,
             "side_switch": nc.side_switch,
             "preconditions": nc.clean_preconditions,
+            "execution_note": clean_execution_note(c.get("notes")),
             "opponent_caution": opp_caution,
             "has_structured_opponent_meta": nc.has_structured_opponent_meta,
             "expansion": is_exp,
@@ -280,11 +283,27 @@ def _tier2_search(
         move_dmg[notation] = sum(hits) if hits else 0
         juggle_profiles[notation] = MoveJuggleProfile.from_master_row(row)
 
-    def transition(airborne: bool, jc: int, notation: str) -> tuple[bool, int] | None:
+    def transition(
+        airborne: bool,
+        jc: int,
+        notation: str,
+        *,
+        row: dict[str, Any] | None = None,
+        step_hit_state: str = "normal",
+        next_link: str | None = None,
+    ) -> tuple[bool, int] | None:
         prof = juggle_profiles.get(notation)
         if prof is None:
             return airborne, jc
-        return step_juggle_state(airborne, jc, prof, hit_count.get(notation, 1))
+        return step_juggle_state(
+            airborne,
+            jc,
+            prof,
+            hit_count.get(notation, 1),
+            row=row if row is not None else primary.get(notation),
+            hit_state=step_hit_state,
+            next_link=next_link,
+        )
 
     normal_dmg = sorted(
         (d for n, d in move_dmg.items() if not sa_cost_of(primary.get(n))),
@@ -338,7 +357,7 @@ def _tier2_search(
     def step_drive(edge: dict[str, Any], to_row: dict[str, Any]) -> float:
         lt = edge.get("link_type", "link")
         ld = DRC_COST if lt == "drive_rush_cancel" else RAW_DR_COST if lt == "raw_drive_rush" else 0.0
-        return ld + float(to_row.get("drive_cost") or 0.0)
+        return ld + drive_cost_of(to_row)
 
     def can_spend_drive(rem_drive: float, cost_d: float) -> tuple[bool, float]:
         if cost_d <= 0:
@@ -360,8 +379,8 @@ def _tier2_search(
         rem_drive: float,
         super_used: int,
         supers_used: int,
-        airborne: bool,
-        jc: int,
+        pre_airborne: bool,
+        pre_jc: int,
         specials_used: dict[str, int],
         install_active: bool,
     ):
@@ -383,17 +402,34 @@ def _tier2_search(
         else:
             eff_hit = "normal"
 
+        last_step_hit = hit_state if len(moves) == 1 else "normal"
+        last_cat = ((last_row or {}).get("category") or "").lower()
+
         for e in edges.get(last_mv, []):
             to_mv = e["to"]
-            # 非現実的な同一通常技の連続ループを抑制 (verified 自己ループは最大2回、設置SA中の必殺技は最大3回)
+            lt = e.get("link_type", "link")
+            # 非現実的な同一通常技の連続ループを抑制:
+            # - 設置SA中の必殺技: 最大3回
+            # - DRC 経由の通常技ループ (例: 5HK > DRC > 5HK > DRC > 5HK): D3消費を伴うため最大3回許可
+            # - それ以外: verified 自己ループを含め最大2回
             if to_mv == last_mv and to_mv not in verified_self_loops and not install_active:
                 continue
-            max_repeat = 3 if (install_active and to_mv in specials_used) else 2
+            if (install_active and to_mv in specials_used) or lt == "drive_rush_cancel":
+                max_repeat = 3
+            else:
+                max_repeat = 2
             if moves.count(to_mv) >= max_repeat:
                 continue
             cond = (e.get("conditions") or {}).get("hit_type", "normal")
             if not hit_compatible(cond, eff_hit):
-                continue
+                # 元コンボの starter_condition (PC) が全辺へコピーされた DB データの救済:
+                # DRC (D3) および必殺技/浮き後からの生DR (D1) は中段でも接続可能
+                if lt == "drive_rush_cancel":
+                    pass
+                elif lt == "raw_drive_rush" and (last_cat == "special" or pre_airborne):
+                    pass
+                else:
+                    continue
             row = resolve_move_row(to_mv, variants, primary, prefer_ca=prefer_ca)
             if row is None:
                 continue
@@ -402,8 +438,19 @@ def _tier2_search(
                 sp_cap = 3 if (install_active and (row.get("category") or "").lower() == "special") else 1
                 if specials_used.get(to_mv, 0) >= sp_cap:
                     continue
-            state = transition(airborne, jc, to_mv)
-            if state is None:
+            # last_mv のジャグル遷移を実際の次リンク種別 (cancel/drc/link) 付きで評価
+            post_last = transition(
+                pre_airborne,
+                pre_jc,
+                last_mv,
+                row=last_row,
+                step_hit_state=last_step_hit,
+                next_link=lt,
+            )
+            if post_last is None:
+                continue
+            # to_mv がこの時点でヒット可能かを仮評価（最終段として成立するかも確認）
+            if transition(post_last[0], post_last[1], to_mv, row=row) is None:
                 continue
             d = step_drive(e, row)
             ok_d, next_rem_d = can_spend_drive(rem_drive, d)
@@ -413,7 +460,7 @@ def _tier2_search(
             ns = 1 if s else 0
             if super_used + s > super_bars or supers_used + ns > 1:
                 continue
-            yield e, row, d, next_rem_d, s, ns, state
+            yield e, row, d, next_rem_d, s, ns, post_last
 
     def dfs(
         moves: list[str],
@@ -489,19 +536,18 @@ def _tier2_search(
         row = resolve_move_row(st_mv, variants, primary, prefer_ca=prefer_ca)
         if row is None:
             continue
-        d0 = float(row.get("drive_cost") or 0.0)
+        d0 = drive_cost_of(row)
         ok_d, rem0 = can_spend_drive(float(drive_bars), d0)
         s0 = sa_cost_of(row)
         if not ok_d or s0 > super_bars:
             continue
         total0 = eval_dmg([st_mv], [])
-        state0 = transition(False, 0, st_mv) or (False, 0)
         inc0 = int(((row.get("scaling") or {}).get("combo_extra_hits")) or 1)
         init_sp = {st_mv: 1} if is_special_or_di(st_mv, row) else {}
         init_inst = is_projectile_or_install_super(miner_slug, st_mv, row)
         dfs(
             [st_mv], [], d0, rem0, s0, 1 if s0 else 0, inc0, total0,
-            state0[0], state0[1], init_sp, init_inst,
+            False, 0, init_sp, init_inst,
         )
 
     if best["moves"]:
@@ -679,7 +725,7 @@ def check_lethal(
     exclude_resource_gated: bool = False,
     include_recombination: bool = True,
     include_candidates: bool = False,
-    max_depth: int = 8,
+    max_depth: int = 10,
     time_budget_ms: int = 2500,
     top_k: int = 3,
     store: SF6DataStore | None = None,
@@ -941,6 +987,8 @@ def check_lethal(
         ]
         if r.get("preconditions"):
             entry_lines.append(f"  前提: {', '.join(r['preconditions'])}")
+        if r.get("execution_note"):
+            entry_lines.append(f"  実行注記: {r['execution_note']}")
         if r.get("opponent_caution"):
             entry_lines.append(f"  ⚠️ 相手条件注意: {r['opponent_caution']}")
         return entry_lines
