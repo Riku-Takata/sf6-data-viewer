@@ -164,6 +164,7 @@ async def handle_question(
                 "analyze_combo",
                 "check_lethal",
                 "evaluate_combo_route",
+                "plan_punish_setup",
             } and result:
                 if result.get("summary"):
                     deterministic_answer = str(result["summary"])

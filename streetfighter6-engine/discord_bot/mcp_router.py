@@ -298,6 +298,31 @@ def map_intent(intent: dict) -> list[tuple[str, dict]]:
             return [("compute_setplay", {"character": chara or slug, "move_input": move})]
         return []
 
+    if it == "punish_plan":
+        if not slug:
+            return []
+        args: dict = {"character": slug}
+        if intent.get("punish_window_f") is not None:
+            args["punish_window_f"] = int(intent["punish_window_f"])
+        if intent.get("blocked_chara"):
+            args["blocked_character"] = _slug(intent["blocked_chara"])
+        if intent.get("blocked_move"):
+            args["blocked_move"] = intent["blocked_move"]
+        if intent.get("position"):
+            args["current_position"] = intent["position"]
+        for key in (
+            "drive_bars", "super_bars", "prefer_ca", "allow_burnout",
+            "target_hp", "hp_percent", "medal_level",
+            "opponent_body_size", "opponent_height", "opponent_stance",
+        ):
+            if intent.get(key) is not None:
+                args[key] = intent[key]
+        if intent.get("opponent_chara"):
+            args["opponent_character"] = _slug(intent["opponent_chara"])
+        if scenario:
+            args["scenario"] = scenario
+        return [("plan_punish_setup", args)]
+
     if it == "lethal_check":
         if not slug:
             return []
@@ -561,6 +586,29 @@ def _call_local_tool(name: str, arguments: dict) -> dict | None:
         from sf6_engine.mcp_server.server import analyze_combo
 
         return analyze_combo(**arguments)
+    if name == "plan_punish_setup":
+        from sf6_engine.punish_planner import plan_punish_setup
+
+        return plan_punish_setup(
+            arguments.get("character", ""),
+            punish_window_f=arguments.get("punish_window_f"),
+            blocked_character=arguments.get("blocked_character"),
+            blocked_move=arguments.get("blocked_move"),
+            scenario=arguments.get("scenario"),
+            current_position=arguments.get("current_position", "midscreen"),
+            drive_bars=float(arguments.get("drive_bars", 6.0)),
+            super_bars=int(arguments.get("super_bars", 3)),
+            prefer_ca=bool(arguments.get("prefer_ca", False)),
+            allow_burnout=bool(arguments.get("allow_burnout", True)),
+            target_hp=arguments.get("target_hp"),
+            hp_percent=arguments.get("hp_percent"),
+            opponent_character=arguments.get("opponent_character"),
+            opponent_body_size=arguments.get("opponent_body_size"),
+            opponent_height=arguments.get("opponent_height"),
+            opponent_stance=arguments.get("opponent_stance"),
+            medal_level=arguments.get("medal_level"),
+            include_recombination=bool(arguments.get("include_recombination", True)),
+        )
     if name == "check_lethal":
         from sf6_engine.lethal_service import check_lethal
 

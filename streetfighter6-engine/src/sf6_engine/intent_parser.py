@@ -26,6 +26,7 @@ from sf6_engine.combo_intent import (
     deterministic_combo_search_intent,
     deterministic_evaluate_combo_intent,
     deterministic_lethal_intent,
+    deterministic_punish_plan_intent,
 )
 from sf6_engine.frame_scenario import (
     merge_frame_scenarios,
@@ -1095,6 +1096,11 @@ async def parse_intent(query: str, provider: LLMProvider) -> dict:
         dict: INTENT_SCHEMA に準拠した Intent。
               最低限 {"intent_type": "...", "raw_query": "..."} を含む。
     """
+    deterministic = deterministic_punish_plan_intent(query)
+    if deterministic:
+        logger.debug(f"Punish plan intent parsed deterministically: {deterministic}")
+        return deterministic
+
     deterministic = deterministic_lethal_intent(query)
     if deterministic:
         logger.debug(f"Lethal intent parsed deterministically: {deterministic}")
