@@ -30,6 +30,7 @@ from sf6_engine.combo_constraints import (
     normalize_combo_constraints,
     position_matches,
 )
+from sf6_engine.combo_validator import build_followup_index, validate_combo_record
 from sf6_engine.combo_service import (
     DRC_COST,
     RAW_DR_COST,
@@ -137,15 +138,19 @@ def extract_macro_nodes(
         return []
 
     variants, primary = master_index
+    followup_index = build_followup_index(primary)
     slug = miner_slug.lower()
     nodes: list[ComboMacroNode] = []
-    seen_sigs: set[tuple[tuple[str, ...], tuple[str, ...], str, str]] = set()
+    seen_sigs: set[tuple[tuple[str, ...], str, str]] = set()
 
     for c in combos_bundle.get("combos") or []:
         if c.get("record_type") in ("template", "template_expansion"):
             continue
         moves = c.get("moves") or []
         if len(moves) < 2 or contains_non_playable_move(slug, moves):
+            continue
+        vr = validate_combo_record(c, slug, master_index, followup_index=followup_index)
+        if vr.is_rejected or vr.is_needs_review:
             continue
         ltypes = [lk.get("link_type", "link") for lk in (c.get("links") or [])]
         while len(ltypes) < len(moves) - 1:

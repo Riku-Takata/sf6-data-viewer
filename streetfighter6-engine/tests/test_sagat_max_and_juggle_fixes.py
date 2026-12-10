@@ -127,7 +127,8 @@ class TestSagatMaxAndJuggleFixes(unittest.TestCase):
                 os.environ["SF6_KNOWLEDGE_SUBJECT_SECRET"] = saved_secret
 
 
-    def test_akuma_excludes_sirn_boss_moves_across_search_and_macros(self) -> None:
+    def test_akuma_excludes_sirn_boss_moves_and_demotes_missing_followup(self) -> None:
+        from sf6_engine.combo_validator import build_followup_index, validate_combo_record
         from sf6_engine.macro_nodes import extract_macro_nodes
 
         res = search_combos("akuma", position="corner", drive_bars=6.0, super_bars=3, purpose="max_damage")
@@ -136,13 +137,57 @@ class TestSagatMaxAndJuggleFixes(unittest.TestCase):
             self.assertNotIn("22PPP", c["moves"])
             self.assertNotIn("214214K", c["moves"])
             self.assertNotIn("j.214PP", c["moves"])
-        # Top playable normal-hit corner combo should now be Akuma-0142 (5915), not boss 22PPP (6100)
-        self.assertEqual(res["combos"][0]["combo_id"], "Akuma-0142")
-        self.assertEqual(res["combos"][0]["damage"], 5915)
+        # Broken Akuma-0142 (214PP -> 4HK missing 214PP~6P) must be demoted below verified Akuma-0028
+        self.assertEqual(res["combos"][0]["combo_id"], "Akuma-0028")
+        self.assertEqual(res["combos"][0]["validation_status"], "verified")
 
+        # PC corner max: valid Akuma-0088 (with 214PP > 214PP~6P) must beat broken Akuma-0044
+        res_pc = search_combos(
+            "akuma",
+            position="corner",
+            hit_state="punish_counter",
+            drive_bars=6.0,
+            super_bars=3,
+            purpose="max_damage",
+        )
+        self.assertEqual(res_pc["combos"][0]["combo_id"], "Akuma-0088")
+        self.assertEqual(res_pc["combos"][0]["damage"], 6400)
+
+        # Direct validator checks for C-01 / C-03 / Muse structured metadata
         m = self.store.get_master("akuma")
         b = self.store.get_combos_bundle("akuma")
-        macros = extract_macro_nodes("akuma", m, b, build_master_index(m))
+        idx = build_master_index(m)
+        fmap = build_followup_index(idx[1])
+
+        c44 = next(x for x in b["combos"] if x["combo_id"] == "Akuma-0044")
+        vr44 = validate_combo_record(c44, "akuma", idx, followup_index=fmap)
+        self.assertEqual(vr44.status, "needs_review")
+        self.assertTrue(any("214PP~6P" in w for w in vr44.warnings))
+
+        c88 = next(x for x in b["combos"] if x["combo_id"] == "Akuma-0088")
+        vr88 = validate_combo_record(c88, "akuma", idx, followup_index=fmap)
+        self.assertEqual(vr88.status, "verified")
+
+        # Future Muse structured fields (difficulty / execution_tags / explicit needs_review)
+        muse_rec = {
+            "combo_id": "akuma-muse-001",
+            "moves": ["5HP", "214PP", "214PP~6P"],
+            "links": [{"link_type": "cancel"}, {"link_type": "follow_up"}],
+            "validation_status": "verified",
+            "source_trust": "verified_training",
+            "difficulty": "hard",
+            "execution_tags": ["delay", "sweet_spot"],
+            "execution_notes": "遅らせ必須",
+        }
+        vrm = validate_combo_record(muse_rec, "akuma", idx, followup_index=fmap)
+        self.assertEqual(vrm.status, "verified")
+        self.assertEqual(vrm.source_trust, "verified_training")
+        self.assertEqual(vrm.difficulty, "hard")
+        self.assertEqual(vrm.execution_tags, ("delay", "sweet_spot"))
+        self.assertEqual(vrm.execution_note, "遅らせ必須")
+        self.assertIn("難度:高難度", vrm.difficulty_badge())
+
+        macros = extract_macro_nodes("akuma", m, b, idx)
         self.assertTrue(macros)
         for mac in macros:
             self.assertEqual(mac.super_move, "214214P")

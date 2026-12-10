@@ -30,6 +30,7 @@ from sf6_engine.combo_constraints import (
     position_matches,
     resolve_opponent_profile,
 )
+from sf6_engine.combo_validator import build_followup_index, validate_combo_record
 from sf6_engine.combo_service import (
     RAW_DR_COST,
     build_jp_label_map,
@@ -411,11 +412,15 @@ def _evaluate_best_route_for_setup(
         return {"best_route": None, "spare_frames": None}
 
     candidates: list[dict[str, Any]] = []
+    followup_index = build_followup_index(primary)
     for c in combos_bundle.get("combos") or []:
         if c.get("record_type") == "template":
             continue
         moves = c.get("moves") or []
         if not moves or contains_non_playable_move(mslug, moves):
+            continue
+        vr = validate_combo_record(c, mslug, master_index, followup_index=followup_index)
+        if vr.is_rejected or vr.is_needs_review:
             continue
         starter = moves[0]
         if starter not in allowed_starters:
@@ -494,7 +499,7 @@ def _evaluate_best_route_for_setup(
             "position": nc.position,
             "side_switch": nc.side_switch,
             "preconditions": nc.clean_preconditions,
-            "execution_note": clean_execution_note(c.get("notes")),
+            "execution_note": vr.execution_note,
             "opponent_caution": opp_caution,
             "spare_frames": spare_f,
         })

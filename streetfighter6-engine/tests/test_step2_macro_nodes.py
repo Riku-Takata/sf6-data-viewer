@@ -66,7 +66,7 @@ class TestMacroNodeExtraction(unittest.TestCase):
                 by_char[ms] = nodes
                 total += len(nodes)
 
-        self.assertGreaterEqual(total, 50)
+        self.assertGreaterEqual(total, 40)
         for expected_char in ("ed", "akuma", "blanka", "jamie", "ryu", "chunli"):
             self.assertIn(expected_char, by_char)
 

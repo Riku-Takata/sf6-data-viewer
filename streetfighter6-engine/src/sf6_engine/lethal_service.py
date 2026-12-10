@@ -31,6 +31,7 @@ from sf6_engine.combo_constraints import (
     position_matches,
     resolve_opponent_profile,
 )
+from sf6_engine.combo_validator import build_followup_index, validate_combo_record
 from sf6_engine.combo_service import (
     DRC_COST,
     RAW_DR_COST,
@@ -128,6 +129,7 @@ def _tier1_search(
     exclude_resource_gated: bool,
 ) -> tuple[list[dict[str, Any]], int]:
     variants, primary = master_index
+    followup_index = build_followup_index(primary)
     out: list[dict[str, Any]] = []
     excluded_by_opponent = 0
 
@@ -138,6 +140,14 @@ def _tier1_search(
         is_exp = rt == "template_expansion"
         moves = c.get("moves") or []
         if not moves or contains_non_playable_move(c.get("character") or "", moves):
+            continue
+        vr = validate_combo_record(
+            c,
+            c.get("character") or "",
+            master_index,
+            followup_index=followup_index,
+        )
+        if vr.is_rejected or vr.is_needs_review:
             continue
         if starter and moves[0] != starter:
             continue
@@ -204,7 +214,10 @@ def _tier1_search(
             "position": nc.position,
             "side_switch": nc.side_switch,
             "preconditions": nc.clean_preconditions,
-            "execution_note": clean_execution_note(c.get("notes")),
+            "execution_note": vr.execution_note,
+            "difficulty": vr.difficulty,
+            "execution_tags": list(vr.execution_tags),
+            "source_trust": vr.source_trust,
             "opponent_caution": opp_caution,
             "has_structured_opponent_meta": nc.has_structured_opponent_meta,
             "expansion": is_exp,
