@@ -201,28 +201,50 @@ def _get_hit_values(row: dict[str, Any], override: dict[str, Any] | None = None)
     return hits
 
 
-_OD_SPECIAL_NOT_RE = re.compile(
-    r"(?:PP|KK|LPMP|LPHP|MPHP|LKMK|LKHK|MKHK)(?:$|~|\s|\])"
+# 方向コマンドを伴う OD 必殺技の 2 ボタン記法 (例: 236KK, 214PP, 236MPHP, [4]6PP)
+_OD_MOTION_SPECIAL_RE = re.compile(
+    r"(?:[1-9]|\[[1-9]\])[^\s~]*(?:PP|KK|LPMP|LPHP|MPHP|LKMK|LKHK|MKHK)(?:$|\])"
 )
+# 派生側のみに OD 2 ボタンが付く技 (例: 214LP~6PP, 236K~KK)
+_OD_FOLLOWUP_SUFFIX_RE = re.compile(r"~[^\s]*(?:PP|KK)(?:$|\])")
+
+# 2ボタン表記だが OD ではなく無料 (D0) の構え・ステップ・移動技
+_FREE_NON_OD_SPECIALS: frozenset[str] = frozenset({
+    "KK",       # Ken Quick Dash (奮迅脚)
+    "5/6KK",    # Ed Kill Rush (キルステップ)
+    "2PP",      # A.K.I. Sinister Slide / Alex Prowler Stance / Blanka Coward Crouch
+    "PP",       # Zangief Double Lariat
+    "4KKK",     # Akuma Ashura Senku / Blanka Wild Hunt
+    "6KKK",     # Akuma Ashura Senku / Blanka Wild Hunt
+    "6KK",      # Rashid Side Flip
+})
 
 
 def drive_cost_of(row: dict[str, Any] | None) -> float:
     """マスター行からドライブゲージ消費量 (D本数) を取得する。
 
-    マスター側で `drive_cost=0/None` のまま欠損している OD 必殺技
-    （例: サガット `236MPHP` / ルーク `214PP`）を安全に 2.0 として補完する。
+    - ケン `KK`（奮迅脚）・エド `5/6KK`・A.K.I. `2PP`・ラシード `6KK` 等の無料移動/構え技は
+      マスター側で誤って `2.0` が入っていても 0.0 とする。
+    - `236KK~6HK` のような OD 必殺技の通常派生は二重課金せず 0.0 とする。
+    - マスター側で `drive_cost=0/None` のまま欠損している OD 必殺技
+      （例: サガット `236MPHP` / ルーク `214PP` / ケン `236KK`）を安全に 2.0 として補完する。
     """
     if row is None:
+        return 0.0
+    notation = str(row.get("notation") or "").strip()
+    cat = (row.get("category") or "").lower()
+    if cat == "special" and notation in _FREE_NON_OD_SPECIALS:
         return 0.0
     raw = row.get("drive_cost")
     if raw is not None and float(raw) > 0:
         return float(raw)
-    cat = (row.get("category") or "").lower()
     if cat == "special":
+        if "~" in notation:
+            # 派生技は末尾自体が ~PP / ~KK の OD 追加消費派生でない限り 0.0
+            return 2.0 if _OD_FOLLOWUP_SUFFIX_RE.search(notation) else 0.0
         name_en = str(row.get("name_en") or "")
         name_ja = str(row.get("name_ja") or "")
-        notation = str(row.get("notation") or "")
-        if re.search(r"\bOD\b", name_en) or name_ja.startswith("OD ") or _OD_SPECIAL_NOT_RE.search(notation):
+        if re.search(r"\bOD\b", name_en) or name_ja.startswith("OD ") or _OD_MOTION_SPECIAL_RE.match(notation):
             return 2.0
     return 0.0
 

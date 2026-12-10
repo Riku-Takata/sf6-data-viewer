@@ -141,7 +141,7 @@ class TestSagatMaxAndJuggleFixes(unittest.TestCase):
         self.assertEqual(res["combos"][0]["combo_id"], "Akuma-0028")
         self.assertEqual(res["combos"][0]["validation_status"], "verified")
 
-        # PC corner max: valid Akuma-0088 (with 214PP > 214PP~6P) must beat broken Akuma-0044
+        # PC corner max: valid Akuma-0089 (6590, D6, with 214PP > 214PP~6P) must beat broken Akuma-0044
         res_pc = search_combos(
             "akuma",
             position="corner",
@@ -150,8 +150,10 @@ class TestSagatMaxAndJuggleFixes(unittest.TestCase):
             super_bars=3,
             purpose="max_damage",
         )
-        self.assertEqual(res_pc["combos"][0]["combo_id"], "Akuma-0088")
-        self.assertEqual(res_pc["combos"][0]["damage"], 6400)
+        self.assertEqual(res_pc["combos"][0]["combo_id"], "Akuma-0089")
+        self.assertEqual(res_pc["combos"][0]["damage"], 6590)
+        self.assertEqual(res_pc["combos"][0]["drive_cost"], 6.0)
+        self.assertIn("214PP~6P", res_pc["combos"][0]["moves"])
 
         # Direct validator checks for C-01 / C-03 / Muse structured metadata
         m = self.store.get_master("akuma")
@@ -191,6 +193,31 @@ class TestSagatMaxAndJuggleFixes(unittest.TestCase):
         self.assertTrue(macros)
         for mac in macros:
             self.assertEqual(mac.super_move, "214214P")
+
+    def test_ken_free_quick_dash_od_followup_cost_and_slash_flattening_gate(self) -> None:
+        from sf6_engine.combo_validator import validate_combo_record
+
+        m = self.store.get_master("ken")
+        b = self.store.get_combos_bundle("ken")
+        idx = build_master_index(m)
+        _, kp = idx
+
+        # Ken KK (Quick Dash) and OD follow-ups (~6HK / ~623P) must be D0.0; 236KK must be D2.0
+        self.assertEqual(drive_cost_of(kp["KK"]), 0.0)
+        self.assertEqual(drive_cost_of(kp["KK~623P"]), 0.0)
+        self.assertEqual(drive_cost_of(kp["236KK~6HK"]), 0.0)
+        self.assertEqual(drive_cost_of(kp["236KK"]), 2.0)
+
+        # ken-0166 (broken '/' flattening 5HP > 2HP > KK > 5HK > 236236P) must be flagged needs_review
+        c166 = next(x for x in b["combos"] if x["combo_id"] == "ken-0166")
+        vr166 = validate_combo_record(c166, "ken", idx)
+        self.assertEqual(vr166.status, "needs_review")
+
+        # ken-0107 (D5, 6080 normal / 6240 PC) must now surface as #1 verified Ken corner combo
+        res = search_combos("ken", position="corner", drive_bars=6.0, super_bars=3, purpose="max_damage")
+        self.assertEqual(res["combos"][0]["combo_id"], "ken-0107")
+        self.assertEqual(res["combos"][0]["damage"], 6080)
+        self.assertEqual(res["combos"][0]["drive_cost"], 5.0)
 
 
 if __name__ == "__main__":
