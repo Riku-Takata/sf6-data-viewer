@@ -40,6 +40,7 @@ from sf6_engine.damage_engine import (
     resolve_move_row,
 )
 from sf6_engine.lethal_service import _resolve_target_hp, _tier2_search
+from sf6_engine.macro_nodes import extract_macro_nodes, synthesize_macro_routes
 from sf6_engine.punish_service import check_punish_data
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
@@ -491,6 +492,74 @@ def _evaluate_best_route_for_setup(
             "spare_frames": spare_f,
         })
 
+    macro_covered_supers = (
+        {m.super_move for m in extract_macro_nodes(mslug, master_json, combos_bundle, master_index)}
+        if super_bars >= 1
+        else set()
+    )
+    # Layer B: 設置弾・インストールSAマクロノード合成 (未登録始動 × ドリーム/壁バウンド等)
+    if (
+        include_recombination
+        and super_bars >= 1
+        and links_bundle.get("links")
+    ):
+        recorded_seqs = {tuple(c.get("moves") or []) for c in (combos_bundle.get("combos") or [])}
+        macro_routes = synthesize_macro_routes(
+            miner_slug=mslug,
+            master_json=master_json,
+            combos_bundle=combos_bundle,
+            links_bundle=links_bundle,
+            scaling_system=scaling,
+            master_index=master_index,
+            jp_map=jp_map,
+            drive_bars=rem_drive,
+            super_bars=super_bars,
+            position=target_pos,
+            hit_state="punish_counter",
+            allowed_starters=set(allowed_starters.keys()),
+            opp_profile=opp_profile,
+            prefer_ca=prefer_ca,
+            allow_burnout=allow_burnout,
+            after_perfect_parry=False,
+            raw_dr_starter=raw_dr_starter,
+            medal_level=medal_level,
+            existing_move_seqs=recorded_seqs,
+            time_budget_ms=120,
+            top_k=5,
+        )
+        for mr in macro_routes:
+            st_mv = mr["starter"]
+            if st_mv not in allowed_starters:
+                continue
+            if setup_causes_bo and mr["drive_cost"] > 0:
+                continue
+            st_f = allowed_starters[st_mv]
+            spare_f = (
+                punish_window_f - setup_f
+                if starter_mode == "air"
+                else punish_window_f - (setup_f + st_f)
+            )
+            candidates.append({
+                "source": "tier2_macro",
+                "combo_id": None,
+                "macro_id": mr["macro_id"],
+                "macro_source_combo_id": mr["macro_source_combo_id"],
+                "starter": st_mv,
+                "starter_startup_f": st_f,
+                "moves": mr["moves"],
+                "link_types": mr["link_types"],
+                "route": mr["route"],
+                "damage": mr["damage"],
+                "drive_cost": round(setup_d + mr["drive_cost"], 2),
+                "super_cost": mr["super_cost"],
+                "requires_burnout": setup_causes_bo or mr["requires_burnout"],
+                "position": mr["position"],
+                "side_switch": mr["side_switch"],
+                "preconditions": mr["preconditions"],
+                "opponent_caution": mr["opponent_caution"],
+                "spare_frames": spare_f,
+            })
+
     # Tier 2 補完 (地上始動・BO残Dあり・必要時のみ軽量実行)
     if (
         include_recombination
@@ -539,6 +608,7 @@ def _evaluate_best_route_for_setup(
                     include_candidates=False,
                     max_depth=7,
                     time_budget_ms=120,
+                    macro_covered_supers=macro_covered_supers,
                 )
                 pick = t2_cands[0] if t2_cands else (t2_best if t2_best.get("damage", 0) > 0 else None)
                 if pick and pick.get("moves"):
@@ -605,6 +675,8 @@ def _route_source_tag(src: str) -> str:
         return "実戦DB"
     if src == "template_expansion":
         return "テンプレ展開"
+    if src == "tier2_macro":
+        return "Tier2マクロ合成(要実戦確認)"
     return "Tier2再構成(要実戦確認)"
 
 

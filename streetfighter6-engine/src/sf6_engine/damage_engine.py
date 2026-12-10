@@ -208,8 +208,14 @@ def sa_cost_of(row: dict[str, Any] | None) -> int:
     if row.get("sa_cost") is not None:
         return int(row["sa_cost"])
     pct = (row.get("scaling") or {}).get("minimum_scaling_pct")
-    if (row.get("category") or "").lower() == "super" and pct in (30, 40, 50):
-        return int(pct) // 10 - 2
+    if (row.get("category") or "").lower() == "super":
+        if pct in (30, 40, 50):
+            return int(pct) // 10 - 2
+        # Jamie SA2 (The Devil's Song) / Juri SA2 (Feng Shui Engine) のように
+        # ダメージ 0 かつ sa_cost=None のインストール系 SA は meter.super_gain_hit から補完
+        sg = str((row.get("meter") or {}).get("super_gain_hit") or "").strip()
+        if sg in ("-10000", "-20000", "-30000"):
+            return abs(int(sg)) // 10000
     return 0
 
 
