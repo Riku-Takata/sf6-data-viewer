@@ -88,8 +88,17 @@ def _load_dash_table() -> dict[str, int]:
 def get_forward_dash_cost(chara: str) -> int:
     """capcom_slug または SC chara 名からキャラ固有の前ステップ (66入力) F を返す。
 
-    doc_chunks のテーブルを参照し、見つからない場合は DEFAULT_DASH_F を返す。
+    00_master の character_data.fwdDashSpd および doc_chunks のテーブルを参照し、
+    見つからない場合は DEFAULT_DASH_F を返す。
     """
+    from sf6_engine.store.memory_store import get_store
+
+    master = get_store().get_master(chara)
+    if master:
+        dash_spd = (master.get("character_data") or {}).get("fwdDashSpd")
+        if isinstance(dash_spd, (int, float)) and dash_spd > 0:
+            return int(dash_spd)
+
     sc_chara = _resolve_sc_chara(chara) or chara
     key = _normalize_char(sc_chara)
     table = _load_dash_table()

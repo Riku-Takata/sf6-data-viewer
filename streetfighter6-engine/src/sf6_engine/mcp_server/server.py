@@ -448,61 +448,185 @@ def compute_setplay(character: str, move_input: str) -> dict:
 @mcp.tool()
 def analyze_combo(
     character: str,
-    starter_input: str,
+    starter_input: str | None = None,
     use_dr: bool = True,
-    drive_bars: int = 6,
+    drive_bars: float = 6.0,
+    super_bars: int = 3,
+    hit_state: str = "normal",
+    position: str = "anywhere",
+    purpose: str = "damage",
+    prefer_ca: bool = False,
+    allow_burnout: bool = False,
+    after_perfect_parry: bool = False,
+    medal_level: int | None = None,
+    top_k: int = 5,
 ) -> dict:
-    """始動技から最大ダメージのコンボルートを計算する (ビームサーチ)。
+    """Google Drive `sf6-combo-miner` DB とエンジン v1.8 を使って実戦コンボを検索する。
 
-    Args:
-        character:     キャラの slug。
-        starter_input: 始動技の input (SuperCombo 表記。例: '2MP', '5HP') または
-                       技名 (例: 'タイガーニー')。技名の場合は自動で input に解決する。
-        use_dr:        ドライブラッシュ (DR) キャンセルを許可するか。
-        drive_bars:    使用可能なドライブゲージ本数 (0-6)。
-
-    Returns:
-        dict: ``found`` が True なら ``route`` (コンボ表記)、``total_damage``、
-              ``total_drive_spent``、``ends_in_kd``、各ステップの ``steps``、
-              人間/LLM が読みやすい ``summary`` を返す。コンボが成立しない
-              (始動技が KD / 有利なし等) 場合は found=False。技名から解決した
-              場合は ``queried_starter`` に元の指定を残す。
+    従来の補正なしビームサーチを置き換え、登録コンボおよびテンプレート展開から
+    始動技・ヒット状態・リソース・位置・用途 (damage/no_meter/oki) に合うルートを返す。
     """
-    from sf6_engine.combo_engine import compute_max_combo
+    from sf6_engine.combo_service import search_combos as _search_combos
 
-    # input 完全一致で存在しない場合は技名 (日本語/英語) → input 解決を試みる
-    queried = starter_input
-    sc_chara = _resolve_sc_chara(character)
-    if sc_chara and _fetch_sc_move(sc_chara, starter_input) is None:
-        resolved = _resolve_move_input(character, starter_input)
-        if resolved:
-            starter_input = resolved[0]
-
-    result = compute_max_combo(
-        character, starter_input, use_dr=use_dr, drive_bars=drive_bars
+    eff_drive = float(drive_bars) if use_dr else min(float(drive_bars), 2.0)
+    return _search_combos(
+        character,
+        starter=starter_input,
+        hit_state=hit_state,
+        drive_bars=eff_drive,
+        super_bars=super_bars,
+        position=position,
+        purpose=purpose,
+        prefer_ca=prefer_ca,
+        allow_burnout=allow_burnout,
+        after_perfect_parry=after_perfect_parry,
+        medal_level=medal_level,
+        top_k=top_k,
     )
-    if result is None:
-        return {
-            "found": False,
-            "character": character,
-            "queried_starter": queried,
-            "starter_input": starter_input,
-            "message": f"{queried} からのコンボは見つかりませんでした"
-                       " (始動技が KD / 有利なし / データ欠落のいずれか)。",
-        }
 
+
+@mcp.tool()
+def search_combos(
+    character: str,
+    starter: str | None = None,
+    hit_state: str = "normal",
+    drive_bars: float = 6.0,
+    super_bars: int = 3,
+    position: str = "anywhere",
+    purpose: str = "damage",
+    prefer_ca: bool = False,
+    allow_burnout: bool = False,
+    after_perfect_parry: bool = False,
+    medal_level: int | None = None,
+    opponent_character: str | None = None,
+    opponent_body_size: str | None = None,
+    opponent_height: str | None = None,
+    opponent_stance: str | None = None,
+    top_k: int = 5,
+) -> dict:
+    """指定キャラの登録コンボ・テンプレート展開を条件検索する (エンジン v1.8)。"""
+    from sf6_engine.combo_service import search_combos as _search_combos
+
+    return _search_combos(
+        character,
+        starter=starter,
+        hit_state=hit_state,
+        drive_bars=drive_bars,
+        super_bars=super_bars,
+        position=position,
+        purpose=purpose,
+        prefer_ca=prefer_ca,
+        allow_burnout=allow_burnout,
+        after_perfect_parry=after_perfect_parry,
+        medal_level=medal_level,
+        opponent_character=opponent_character,
+        opponent_body_size=opponent_body_size,
+        opponent_height=opponent_height,
+        opponent_stance=opponent_stance,
+        top_k=top_k,
+    )
+
+
+@mcp.tool()
+def check_lethal(
+    character: str,
+    target_hp: int | None = None,
+    hp_percent: float | None = None,
+    opponent_character: str | None = None,
+    opponent_body_size: str | None = None,
+    opponent_height: str | None = None,
+    opponent_stance: str | None = None,
+    starter: str | None = None,
+    hit_state: str = "normal",
+    drive_bars: float = 6.0,
+    super_bars: int = 3,
+    position: str = "anywhere",
+    prefer_ca: bool = False,
+    allow_burnout: bool = True,
+    after_perfect_parry: bool = False,
+    medal_level: int | None = None,
+    include_recombination: bool = True,
+    include_candidates: bool = False,
+    time_budget_ms: int = 2500,
+    top_k: int = 3,
+) -> dict:
+    """3層分離 (Tier1登録[BOなし/BO覚悟]・テンプレ展開 / Tier2 verified再構成 / Tier3 candidate) で
+    SF6 のリーサル可否を決定論判定する。
+    """
+    from sf6_engine.lethal_service import check_lethal as _check_lethal
+
+    return _check_lethal(
+        character,
+        target_hp=target_hp,
+        hp_percent=hp_percent,
+        opponent_character=opponent_character,
+        opponent_body_size=opponent_body_size,
+        opponent_height=opponent_height,
+        opponent_stance=opponent_stance,
+        starter=starter,
+        hit_state=hit_state,
+        drive_bars=drive_bars,
+        super_bars=super_bars,
+        position=position,
+        prefer_ca=prefer_ca,
+        allow_burnout=allow_burnout,
+        after_perfect_parry=after_perfect_parry,
+        medal_level=medal_level,
+        include_recombination=include_recombination,
+        include_candidates=include_candidates,
+        time_budget_ms=time_budget_ms,
+        top_k=top_k,
+    )
+
+
+@mcp.tool()
+def evaluate_combo_route(
+    character: str,
+    moves: list[str],
+    link_types: list[str] | None = None,
+    hit_state: str = "normal",
+    after_perfect_parry: bool = False,
+    prefer_ca: bool = False,
+    medal_level: int | None = None,
+) -> dict:
+    """任意のコンボレシピを解決し、エンジン v1.8 による各段ダメージ・消費リソース・リンク検証状態を返す。"""
+    from sf6_engine.combo_service import evaluate_combo_route as _evaluate_combo_route
+
+    return _evaluate_combo_route(
+        character,
+        moves,
+        link_types=link_types,
+        hit_state=hit_state,
+        after_perfect_parry=after_perfect_parry,
+        prefer_ca=prefer_ca,
+        medal_level=medal_level,
+    )
+
+
+@mcp.tool()
+def reload_drive_data(sync_remote: bool = True) -> dict:
+    """Google Drive から差分同期してインメモリストアを再読込する (Read-Only)。"""
+    from sf6_engine.store import reload_store, sync_from_drive
+
+    sync_info = None
+    if sync_remote:
+        res = sync_from_drive()
+        sync_info = {
+            "mode": res.mode,
+            "downloaded": res.downloaded,
+            "skipped": res.skipped,
+            "errors": res.errors,
+            "synced_at": res.synced_at,
+        }
+    stats = reload_store()
     return {
-        "found": True,
-        "character": character,
-        "queried_starter": queried,
-        "starter_input": starter_input,
-        "route": result.route_str(),
-        "total_damage": result.total_damage,
-        "total_drive_spent": result.total_drive_spent,
-        "ends_in_kd": result.ends_in_kd,
-        "initial_adv": result.initial_adv,
-        "steps": [asdict(s) for s in result.steps],
-        "summary": result.format_context(),
+        "reloaded": True,
+        "sync": sync_info,
+        "stats": stats,
+        "summary": (
+            f"Google Drive データを再読込しました（マスター {stats['masters']} キャラ / "
+            f"コンボ {stats['total_combos']} 件）。"
+        ),
     }
 
 
@@ -760,78 +884,11 @@ _ALIAS_COLLECTION_RE = re.compile(
 
 @mcp.tool()
 def register_move_alias(character: str, alias: str, move_input: str) -> dict:
-    """技名の略称・通称と実際の技 (コマンド) の対応を学習登録する。
-
-    ユーザーが「エドの弱フリッカー」のように未知の略称で質問し、コマンド
-    (例: 236LK) を教えてくれた場合に呼び出す。登録後は lookup_move 等が
-    その略称を全強度 (弱/中/強/OD) で解決できるようになる。
-
-    Args:
-        character:  capcom slug (例: 'ed', 'sagat')。
-        alias:      ユーザーが使った技名・略称 (例: '弱フリッカー', 'アパカ')。
-                    強度prefix (弱/中/強/OD) は自動で除去してファミリー名で保存する。
-        move_input: ユーザーが教えたコマンド (例: '236LK', '623HP')。
-
-    Returns:
-        dict: 登録結果。``resolved_move`` (SC技名) / ``alias_family`` (保存した略称) /
-              ``registered`` (bool)。move_input が実在しない場合は ``error``。
-    """
-    if _ALIAS_COLLECTION_RE.search(alias or ""):
-        return {
-            "error": "集合検索の条件は技名の別名として登録できません。",
-            "registered": False,
-        }
-
-    sc_chara = _resolve_sc_chara(character)
-    if not sc_chara:
-        return {"error": f"キャラクター '{character}' が見つかりません。"}
-
-    # 1. コマンドの実在検証 (いたずら・誤入力対策)
-    row = _sc_input_lookup(character, move_input)
-    if not row:
-        return {
-            "error": f"{sc_chara} にコマンド '{move_input}' の技が見つかりません。"
-                     f"list_moves で確認してください。",
-            "registered": False,
-        }
-
-    # 2. 強度prefix を除去してファミリー単位で正規化
-    #    (弱フリッカー→フリッカー / LP Psycho Flicker→Psycho Flicker)
-    alias_family = _ALIAS_STRENGTH_RE.sub('', alias.strip()).strip()
-    sc_name = row.get("name") or ""
-    sc_name_family = _SC_NAME_STRENGTH_RE.sub('', sc_name).strip()
-    if not alias_family or not sc_name_family:
-        return {"error": "alias または技名が空です。", "registered": False}
-
-    # 3. move_aliases へ UPSERT (service key 必須)
-    try:
-        from sf6_engine.db import get_write_client
-        wb = get_write_client()
-        wb.table("move_aliases").upsert(
-            {
-                "sc_chara": sc_chara,
-                "alias": alias_family,
-                "sc_name_family": sc_name_family,
-                "sc_input": row.get("input"),
-                "source": "mcp",
-            },
-            on_conflict="sc_chara,alias",
-        ).execute()
-    except Exception as e:  # noqa: BLE001
-        logger.warning("move_aliases upsert failed: %s", e)
-        return {
-            "error": f"登録に失敗しました: {type(e).__name__}",
-            "registered": False,
-        }
-
+    """完全 Read-Only 方針のため、永続エイリアス登録は無効化されている。"""
+    del character, alias, move_input
     return {
-        "registered": True,
-        "character": sc_chara,
-        "alias_family": alias_family,
-        "resolved_move": sc_name,
-        "resolved_input": row.get("input"),
-        "note": f"『{alias_family}』を {sc_chara} の {sc_name_family} として学習しました。"
-                f"今後は弱/中/強/OD いずれの強度でも解決できます。",
+        "registered": False,
+        "error": "本Botは完全Read-Only (Google Drive正本) のためエイリアス書き込みは無効です。",
     }
 
 

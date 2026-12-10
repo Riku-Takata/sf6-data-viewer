@@ -1,87 +1,73 @@
 """
-Supabase DBへの接続とクエリ基盤.
+データアクセス基盤 (Google Drive Read-Only インメモリストア).
 
-- get_client()       : anon key で接続 (読み取り専用、RLS public read が前提)
-- get_write_client() : service_role key で接続 (インポーター等の書き込み用)
+Supabase 依存を完全に廃止し、Google Drive (`sf6-combo-miner`) のローカルミラーを
+メモリへ展開した `SF6DataStore` を返す。
+
+- get_client()       : Read-Only の `SF6DataStore` (PostgREST 互換クエリ API 実装済み)
+- get_write_client() : Read-Only 方針のため `ReadOnlyStoreError` を送出
 """
 from __future__ import annotations
 
-import os
-from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
-from supabase import Client, create_client
-from supabase.client import ClientOptions
+
+from sf6_engine.store.memory_store import (
+    ReadOnlyStoreError,
+    SF6DataStore,
+    get_store,
+    reload_store,
+)
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 load_dotenv(_PROJECT_ROOT / ".env")
 
 
-@lru_cache(maxsize=1)
-def get_client() -> Client:
-    """読み取り用 Supabase クライアント (anon key)."""
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_ANON_KEY")
-    if not url or not key:
-        raise RuntimeError(
-            "SUPABASE_URL and SUPABASE_ANON_KEY must be set in .env"
-        )
-    options = ClientOptions(postgrest_client_timeout=30)
-    return create_client(url, key, options=options)
+def get_client() -> SF6DataStore:
+    """読み取り用データストア (Google Drive ローカルミラー)。"""
+    return get_store()
 
 
-@lru_cache(maxsize=1)
-def get_write_client() -> Client:
-    """書き込み用 Supabase クライアント (service_role key).
-
-    インポータや DDL 実行など、RLS を bypass する操作に使う。
-    .env に SUPABASE_SERVICE_KEY が必要。
-    Supabase Dashboard → Settings → API → service_role (secret) から取得。
-    """
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_KEY")
-    if not url or not key:
-        raise RuntimeError(
-            "SUPABASE_SERVICE_KEY が .env に設定されていません。\n"
-            "Supabase Dashboard → Settings → API → service_role から取得して設定してください。"
-        )
-    return create_write_client()
+def get_write_client() -> Any:
+    """書き込み用クライアント。完全 Read-Only 方針のため常に拒否する。"""
+    raise ReadOnlyStoreError(
+        "本Botは完全Read-Only (Google Drive正本) で稼働しているため、永続書き込みは無効です。"
+    )
 
 
-def create_write_client() -> Client:
-    """書き込み用の新しいSupabaseクライアントを返す。
-
-    Storageへの並列アップロードではクライアント内部の同期HTTP状態を共有しないため、
-    ワーカーごとにこの関数を使う。通常のDBインポートはget_write_client()を使う。
-    """
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_SERVICE_KEY")
-    if not url or not key:
-        raise RuntimeError("SUPABASE_SERVICE_KEY が .env に設定されていません。")
-    options = ClientOptions(postgrest_client_timeout=60)
-    return create_client(url, key, options=options)
+def create_write_client() -> Any:
+    """書き込み用クライアント生成。完全 Read-Only 方針のため常に拒否する。"""
+    return get_write_client()
 
 
-def test_connection() -> dict:
-    """接続テスト: characters テーブルから1件だけ取得.
-
-    CLIから 'python -m sf6_engine.db' で呼ぶ想定.
-    """
-    sb = get_client()
-    res = sb.table("characters").select("slug, display_name_ja").limit(1).execute()
+def test_connection() -> dict[str, Any]:
+    """ローカルミラーストアの読み込み確認。CLI から `python -m sf6_engine.db` で呼ぶ想定。"""
+    store = get_client()
+    chars = store.list_characters()
     return {
         "connected": True,
-        "sample_character": res.data[0] if res.data else None,
-        "total_rows_preview": len(res.data),
+        "backend": "google_drive_mirror",
+        "cache_dir": str(store.cache_dir),
+        "characters_count": len(chars),
+        "masters_count": len(store.all_miner_slugs()),
+        "sample_character": chars[0] if chars else None,
     }
+
+
+__all__ = [
+    "ReadOnlyStoreError",
+    "SF6DataStore",
+    "create_write_client",
+    "get_client",
+    "get_write_client",
+    "reload_store",
+    "test_connection",
+]
 
 
 if __name__ == "__main__":
     import json
-    try:
-        result = test_connection()
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-    except Exception as e:
-        print(f"Connection failed: {e}")
-        raise
+
+    print(json.dumps(test_connection(), indent=2, ensure_ascii=False))

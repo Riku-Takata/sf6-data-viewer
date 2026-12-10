@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -25,13 +26,18 @@ from pathlib import Path
 import discord
 from dotenv import load_dotenv
 
-# discord_bot/.env (DISCORD_TOKEN / SF6_MCP_URL / SF6_MCP_TOKEN / OLLAMA_*) を読む
+# discord_bot/.env (DISCORD_TOKEN / SF6_DRIVE_* / OLLAMA_*) を読む
 load_dotenv(Path(__file__).resolve().parent / ".env")
+# 完全 Read-Only 方針: 旧 .env に SF6_KNOWLEDGE_STORE=supabase が残っていても強制無効化
+os.environ["SF6_KNOWLEDGE_STORE"] = "disabled"
+os.environ.setdefault("SF6_MCP_LOCAL_ONLY", "1")
 
+from sf6_engine.combo_intent import merge_lethal_followup  # noqa: E402
 from sf6_engine.factory import create_provider  # noqa: E402
 from sf6_engine.conversation_knowledge import derive_subject_key, is_save_confirmation  # noqa: E402
 from sf6_engine.conversation_service import ConversationKnowledgeService  # noqa: E402
 from sf6_engine.intent_parser import parse_intent  # noqa: E402
+from sf6_engine.lethal_service import build_lethal_clarification  # noqa: E402
 from sf6_engine.rag_builder import generate_answer  # noqa: E402
 
 from discord_bot.mcp_router import (  # noqa: E402
@@ -47,17 +53,18 @@ logger = logging.getLogger("sf6_bot")
 DISCORD_TOKEN = os.environ.get("DISCORD_TOKEN", "")
 COMMAND_PREFIX = os.environ.get("SF6_BOT_PREFIX", "!sf6")
 DISCORD_MAX = 1900  # Discord の 2000 字制限に対する安全マージン
-# Legacy alias registration validates against SuperCombo and immediately writes
-# a global family alias.  ADR-026 replaces it with a reviewed canonical alias
-# workflow, so it is opt-in only during migration.
-ENABLE_LEGACY_SC_ALIAS_LEARNING = os.environ.get(
-    "SF6_ENABLE_LEGACY_SC_ALIAS_LEARNING", "0"
-) == "1"
+DRIVE_SYNC_INTERVAL_SEC = int(os.environ.get("SF6_DRIVE_SYNC_INTERVAL_SEC", "600"))
+_sync_task: asyncio.Task | None = None
+# 完全 Read-Only 方針: 旧 alias 学習は無効
+ENABLE_LEGACY_SC_ALIAS_LEARNING = False
 
 # --- 聞き返し学習ループ (技名未解決 → コマンドを聞いて move_aliases に登録) ---
 PENDING_TTL = 300  # 聞き返しの有効期限 (秒)
 # (channel_id, author_id) → {question, chara, slug, alias, expires}
 _pending: dict[tuple[int, int], dict] = {}
+# リーサル条件不足時のマルチターン聞き返し保持
+# (channel_id, author_id) → {intent, expires}
+_pending_lethal: dict[tuple[int, int], dict] = {}
 
 # --- 会話コンテキスト / 本人限定戦術メモ (ADR-026) ---
 # 永続保存は SQL migration + SF6_KNOWLEDGE_STORE=supabase + subject HMAC を
@@ -92,7 +99,14 @@ async def handle_question(
     """
     question = question.strip()
     if not question:
-        return "質問を入力してください。例: `!sf6 サガットの2HKガードして反撃できる?`"
+        return "質問を入力してください。例: `!sf6 サガットの2HKガードして反撃できる?` / `!sf6 リュウ 2MK始動 残HP2230 D3 リーサル?`"
+
+    # 管理ユーティリティ: Google Drive からの即時差分再同期
+    if question.lower() in {"reload", "sync", "更新", "再読込"}:
+        res = await asyncio.to_thread(
+            lambda: _reload_drive_sync()
+        )
+        return res[:DISCORD_MAX]
 
     usage_before = _provider.usage.totals() if hasattr(_provider, "usage") else None
 
@@ -108,6 +122,19 @@ async def handle_question(
         )
         intent = knowledge_turn.analysis.resolved_intent
     logger.info("intent: %s", intent)
+
+    # 1.5. リーサル判定の必須条件 (キャラ / HP / ゲージ) 不足チェック (方式B: 目安付き聞き返し)
+    if intent.get("intent_type") == "lethal_check":
+        clar = build_lethal_clarification(intent)
+        if clar is not None:
+            if pending_key is not None:
+                _pending_lethal[pending_key] = {
+                    "intent": dict(intent),
+                    "expires": time.time() + PENDING_TTL,
+                }
+            return clar["summary"][:DISCORD_MAX]
+        if pending_key is not None:
+            _pending_lethal.pop(pending_key, None)
 
     # 2. MCP ツール選択
     calls = map_intent(intent)
@@ -133,6 +160,10 @@ async def handle_question(
                 "analyze_sequence_family",
                 "analyze_matchup_interrupt_overview",
                 "query_moves",
+                "search_combos",
+                "analyze_combo",
+                "check_lethal",
+                "evaluate_combo_route",
             } and result:
                 if result.get("summary"):
                     deterministic_answer = str(result["summary"])
@@ -226,6 +257,46 @@ async def handle_alias_reply(pend: dict, command: str) -> str:
     return (confirm + "\n" + answer)[:DISCORD_MAX]
 
 
+async def handle_lethal_followup(
+    pending_key: tuple[int, int],
+    followup_text: str,
+) -> str | None:
+    """保留中のリーサル聞き返しに対するユーザー返信をマージし、判定または再確認を返す。
+
+    返信にリーサル条件スロットが 1 つも含まれない場合は None を返し、通常メッセージ処理へ戻す。
+    """
+    pend = _pending_lethal.get(pending_key)
+    if pend is None:
+        return None
+    if time.time() > pend["expires"]:
+        _pending_lethal.pop(pending_key, None)
+        return None
+
+    merged, updated = merge_lethal_followup(pend["intent"], followup_text)
+    if not updated:
+        return None
+
+    clar = build_lethal_clarification(merged)
+    if clar is not None:
+        _pending_lethal[pending_key] = {
+            "intent": merged,
+            "expires": time.time() + PENDING_TTL,
+        }
+        return clar["summary"][:DISCORD_MAX]
+
+    _pending_lethal.pop(pending_key, None)
+    calls = map_intent(merged)
+    if not calls:
+        return "条件を解決できませんでした。キャラ名・HP・ゲージを指定して再度お試しください。"
+    tool, args = calls[0]
+    result = await call_tool(tool, args)
+    if result and result.get("summary"):
+        return str(result["summary"])[:DISCORD_MAX]
+    if result and result.get("message"):
+        return str(result["message"])[:DISCORD_MAX]
+    return "リーサル判定結果を取得できませんでした。"
+
+
 def _extract_question(message: discord.Message) -> str | None:
     """メッセージがトリガー条件を満たすか判定し、質問本文を返す。
 
@@ -241,9 +312,54 @@ def _extract_question(message: discord.Message) -> str | None:
     return None
 
 
+def _reload_drive_sync() -> str:
+    """Google Drive 差分同期 → インメモリストア原子再読込を実行する。"""
+    from sf6_engine.store import reload_store, sync_from_drive
+
+    sync_res = sync_from_drive()
+    stats = reload_store()
+    err_note = f" / エラー {len(sync_res.errors)} 件" if sync_res.errors else ""
+    return (
+        f"✅ Google Drive 同期完了（mode={sync_res.mode}, 取得={sync_res.downloaded}, "
+        f"変更なし={sync_res.skipped}{err_note}）\n"
+        f"読込済み: マスター {stats['masters']} キャラ / コンボ {stats['total_combos']} 件 / "
+        f"CAPCOM技 {stats['capcom_moves']} 件 / 文書 {stats['doc_chunks']} チャンク"
+    )
+
+
+async def _periodic_drive_sync_loop() -> None:
+    """バックグラウンドで定期的に Google Drive 差分同期を行う。"""
+    while True:
+        await asyncio.sleep(DRIVE_SYNC_INTERVAL_SEC)
+        try:
+            msg = await asyncio.to_thread(_reload_drive_sync)
+            logger.info("periodic drive sync: %s", msg.replace("\n", " | "))
+        except Exception:  # noqa: BLE001
+            logger.exception("periodic drive sync failed")
+
+
 @client.event
 async def on_ready() -> None:
-    logger.info("logged in as %s (MCP=%s)", client.user, os.environ.get("SF6_MCP_URL"))
+    global _sync_task
+    logger.info(
+        "logged in as %s (local_only=%s, drive_sync_interval=%ss)",
+        client.user,
+        os.environ.get("SF6_MCP_LOCAL_ONLY", "1"),
+        DRIVE_SYNC_INTERVAL_SEC,
+    )
+    # 起動時にローカルキャッシュをロード (任意で初期同期)
+    if os.environ.get("SF6_DRIVE_SYNC_ON_STARTUP", "0") == "1":
+        try:
+            msg = await asyncio.to_thread(_reload_drive_sync)
+            logger.info("startup drive sync: %s", msg.replace("\n", " | "))
+        except Exception:  # noqa: BLE001
+            logger.exception("startup drive sync failed")
+    else:
+        from sf6_engine.store import get_store
+        get_store()
+
+    if DRIVE_SYNC_INTERVAL_SEC > 0 and (_sync_task is None or _sync_task.done()):
+        _sync_task = asyncio.create_task(_periodic_drive_sync_loop())
     # 参加サーバーの可視化 (0 なら招待されていない / チャンネルが見えない疑い)
     logger.info("guilds: %d", len(client.guilds))
     for g in client.guilds:
@@ -304,9 +420,20 @@ async def on_message(message: discord.Message) -> None:
         await message.reply(confirmed.message, mention_author=False)
         return
 
+    # リーサル条件の聞き返しへの返信を優先処理 (プレフィックスなし返信に対応)
+    # ただし明示的な新規コマンド (!sf6 ... / メンション) が来た場合は新規質問を優先する
+    if _extract_question(message) is None and key in _pending_lethal:
+        followup_ans = await handle_lethal_followup(key, message.content or "")
+        if followup_ans is not None:
+            await message.reply(followup_ans, mention_author=False)
+            return
+
     question = _extract_question(message)
     if question is None:
         return
+
+    # 新規コマンド開始時は古いリーサル保留をクリア
+    _pending_lethal.pop(key, None)
 
     async with message.channel.typing():
         try:
