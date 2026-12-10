@@ -38,14 +38,14 @@ MCP_TOKEN = os.environ.get("SF6_MCP_TOKEN", "")
 # char_slug_map (Supabase) のスナップショット。lookup_move / check_punish は
 # capcom slug を要求するため変換が必要 (7キャラが単純小文字化と異なる)。
 SC_TO_SLUG: dict[str, str] = {
-    "A.K.I.": "aki", "Akuma": "gouki_akuma", "Alex": "alex", "Blanka": "blanka",
-    "C.Viper": "cviper", "Cammy": "cammy", "Chun-Li": "chunli", "Dee_Jay": "deejay",
-    "Dhalsim": "dhalsim", "E.Honda": "ehonda", "Ed": "ed", "Elena": "elena",
-    "Guile": "guile", "Ingrid": "ingrid", "Jamie": "jamie", "JP": "jp",
-    "Juri": "juri", "Ken": "ken", "Kimberly": "kimberly", "Lily": "lily",
-    "Luke": "luke", "M.Bison": "vega_mbison", "Mai": "mai", "Manon": "manon",
-    "Marisa": "marisa", "Rashid": "rashid", "Ryu": "ryu", "Sagat": "sagat",
-    "Terry": "terry", "Zangief": "zangief",
+    "A.K.I.": "aki", "Akuma": "gouki_akuma", "Alex": "alex", "Arjun": "arjun",
+    "Blanka": "blanka", "C.Viper": "cviper", "Cammy": "cammy", "Chun-Li": "chunli",
+    "Dee_Jay": "deejay", "Dhalsim": "dhalsim", "E.Honda": "ehonda", "Ed": "ed",
+    "Elena": "elena", "Guile": "guile", "Ingrid": "ingrid", "Jamie": "jamie",
+    "JP": "jp", "Juri": "juri", "Ken": "ken", "Kimberly": "kimberly",
+    "Lily": "lily", "Luke": "luke", "M.Bison": "vega_mbison", "Mai": "mai",
+    "Manon": "manon", "Marisa": "marisa", "Rashid": "rashid", "Ryu": "ryu",
+    "Sagat": "sagat", "Terry": "terry", "Yasmine": "yasmine", "Zangief": "zangief",
 }
 
 JP_TO_SLUG: dict[str, str] = {
@@ -62,6 +62,7 @@ JP_TO_SLUG: dict[str, str] = {
     "A.K.I.": "aki", "AKI": "aki", "ベガ": "vega_mbison",
     "M.バイソン": "vega_mbison", "バイソン": "vega_mbison",
     "C.ヴァイパー": "cviper", "ヴァイパー": "cviper",
+    "アージュン": "arjun", "ヤスミン": "yasmine",
 }
 
 
@@ -297,9 +298,53 @@ def map_intent(intent: dict) -> list[tuple[str, dict]]:
             return [("compute_setplay", {"character": chara or slug, "move_input": move})]
         return []
 
+    if it == "lethal_check":
+        if not slug:
+            return []
+        args: dict = {"character": slug}
+        for key in (
+            "target_hp", "hp_percent", "starter", "hit_state", "drive_bars",
+            "super_bars", "position", "prefer_ca", "allow_burnout",
+            "after_perfect_parry", "medal_level", "include_candidates",
+            "opponent_body_size", "opponent_height", "opponent_stance",
+        ):
+            if intent.get(key) is not None:
+                args[key] = intent[key]
+        if intent.get("opponent_chara"):
+            args["opponent_character"] = _slug(intent["opponent_chara"])
+        return [("check_lethal", args)]
+
+    if it == "evaluate_combo":
+        combo_moves = intent.get("combo_moves") or []
+        if not (slug and combo_moves):
+            return []
+        args = {"character": slug, "moves": combo_moves}
+        for key in ("hit_state", "after_perfect_parry", "prefer_ca", "medal_level"):
+            if intent.get(key) is not None:
+                args[key] = intent[key]
+        return [("evaluate_combo_route", args)]
+
+    if it == "combo_search":
+        if not slug:
+            return []
+        args = {"character": slug}
+        for key in (
+            "starter", "hit_state", "drive_bars", "super_bars", "position",
+            "purpose", "prefer_ca", "allow_burnout", "after_perfect_parry",
+            "medal_level", "opponent_body_size", "opponent_height", "opponent_stance",
+        ):
+            if intent.get(key) is not None:
+                args[key] = intent[key]
+        if intent.get("opponent_chara"):
+            args["opponent_character"] = _slug(intent["opponent_chara"])
+        return [("search_combos", args)]
+
     if it == "max_combo":
-        if (chara or slug) and move:
-            return [("analyze_combo", {"character": chara or slug, "starter_input": move})]
+        if slug:
+            args = {"character": slug}
+            if move:
+                args["starter"] = move
+            return [("search_combos", args)]
         return []
 
     if it == "explain_concept":
@@ -491,6 +536,92 @@ def _call_local_tool(name: str, arguments: dict) -> dict | None:
             scope=arguments.get("scope") or "all",
             scenario=arguments.get("scenario"),
         )
+    if name == "search_combos":
+        from sf6_engine.combo_service import search_combos
+
+        return search_combos(
+            arguments.get("character", ""),
+            starter=arguments.get("starter"),
+            hit_state=arguments.get("hit_state", "normal"),
+            drive_bars=float(arguments.get("drive_bars", 6.0)),
+            super_bars=int(arguments.get("super_bars", 3)),
+            position=arguments.get("position", "anywhere"),
+            purpose=arguments.get("purpose", "damage"),
+            prefer_ca=bool(arguments.get("prefer_ca", False)),
+            allow_burnout=bool(arguments.get("allow_burnout", False)),
+            after_perfect_parry=bool(arguments.get("after_perfect_parry", False)),
+            medal_level=arguments.get("medal_level"),
+            opponent_character=arguments.get("opponent_character"),
+            opponent_body_size=arguments.get("opponent_body_size"),
+            opponent_height=arguments.get("opponent_height"),
+            opponent_stance=arguments.get("opponent_stance"),
+            top_k=int(arguments.get("top_k", 5)),
+        )
+    if name == "analyze_combo":
+        from sf6_engine.mcp_server.server import analyze_combo
+
+        return analyze_combo(**arguments)
+    if name == "check_lethal":
+        from sf6_engine.lethal_service import check_lethal
+
+        return check_lethal(
+            arguments.get("character", ""),
+            target_hp=arguments.get("target_hp"),
+            hp_percent=arguments.get("hp_percent"),
+            opponent_character=arguments.get("opponent_character"),
+            opponent_body_size=arguments.get("opponent_body_size"),
+            opponent_height=arguments.get("opponent_height"),
+            opponent_stance=arguments.get("opponent_stance"),
+            starter=arguments.get("starter"),
+            hit_state=arguments.get("hit_state", "normal"),
+            drive_bars=float(arguments.get("drive_bars", 6.0)),
+            super_bars=int(arguments.get("super_bars", 3)),
+            position=arguments.get("position", "anywhere"),
+            prefer_ca=bool(arguments.get("prefer_ca", False)),
+            allow_burnout=bool(arguments.get("allow_burnout", True)),
+            after_perfect_parry=bool(arguments.get("after_perfect_parry", False)),
+            medal_level=arguments.get("medal_level"),
+            include_candidates=bool(arguments.get("include_candidates", False)),
+        )
+    if name == "evaluate_combo_route":
+        from sf6_engine.combo_service import evaluate_combo_route
+
+        return evaluate_combo_route(
+            arguments.get("character", ""),
+            arguments.get("moves") or [],
+            link_types=arguments.get("link_types"),
+            hit_state=arguments.get("hit_state", "normal"),
+            after_perfect_parry=bool(arguments.get("after_perfect_parry", False)),
+            prefer_ca=bool(arguments.get("prefer_ca", False)),
+            medal_level=arguments.get("medal_level"),
+        )
+    if name == "compute_setplay":
+        from sf6_engine.mcp_server.server import compute_setplay
+
+        return compute_setplay(
+            arguments.get("character", ""),
+            arguments.get("move_input", ""),
+        )
+    if name == "search_system_docs":
+        from sf6_engine.mcp_server.server import search_system_docs
+
+        return search_system_docs(
+            arguments.get("query", ""),
+            count=int(arguments.get("count", 3)),
+            threshold=float(arguments.get("threshold", 0.4)),
+        )
+    if name == "get_patch_status":
+        from sf6_engine.mcp_server.server import get_patch_status
+
+        return get_patch_status()
+    if name == "list_moves":
+        from sf6_engine.mcp_server.server import list_moves
+
+        return list_moves(arguments.get("character", ""), arguments.get("keyword"))
+    if name == "reload_drive_data":
+        from sf6_engine.mcp_server.server import reload_drive_data
+
+        return reload_drive_data(sync_remote=bool(arguments.get("sync_remote", True)))
     if name not in {"lookup_move", "check_punish"}:
         return None
     character = arguments.get("character")
@@ -515,11 +646,12 @@ def _call_local_tool(name: str, arguments: dict) -> dict | None:
 
 
 async def call_tool(name: str, arguments: dict) -> dict | None:
-    """AWS MCP サーバのツールを 1 回呼び出して結果 (JSON dict) を返す。
+    """決定論ツールを 1 回呼び出して結果 (JSON dict) を返す。
 
-    stateless サーバなのでリクエスト毎に接続する。失敗時は例外を投げる。
+    Google Drive ローカル完結構成を既定 (`SF6_MCP_LOCAL_ONLY=1`) とし、
+    明示的に `SF6_MCP_LOCAL_ONLY=0` を指定した場合のみリモート MCP サーバを呼ぶ。
     """
-    if os.environ.get("SF6_MCP_LOCAL_ONLY") == "1":
+    if os.environ.get("SF6_MCP_LOCAL_ONLY", "1") != "0":
         local = _call_local_tool(name, arguments)
         if local is not None:
             return local

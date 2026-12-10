@@ -22,6 +22,11 @@ import logging
 import re
 from typing import Any
 
+from sf6_engine.combo_intent import (
+    deterministic_combo_search_intent,
+    deterministic_evaluate_combo_intent,
+    deterministic_lethal_intent,
+)
 from sf6_engine.frame_scenario import (
     merge_frame_scenarios,
     parse_frame_scenario,
@@ -191,6 +196,7 @@ _JP_TO_SC_CHARA: dict[str, str] = {
     "A.K.I.": "A.K.I.", "AKI": "A.K.I.", "ベガ": "M.Bison",
     "M.バイソン": "M.Bison", "バイソン": "M.Bison",
     "C.ヴァイパー": "C.Viper", "ヴァイパー": "C.Viper",
+    "アージュン": "Arjun", "ヤスミン": "Yasmine",
 }
 
 _SC_CHARA_NAMES = {
@@ -198,7 +204,7 @@ _SC_CHARA_NAMES = {
     "Zangief", "Blanka", "Dhalsim", "E.Honda", "Juri", "Marisa", "JP",
     "Jamie", "Kimberly", "Lily", "Manon", "Rashid", "Dee_Jay", "Ed",
     "A.K.I.", "Terry", "Mai", "Elena", "Ingrid", "Alex", "M.Bison",
-    "C.Viper",
+    "C.Viper", "Arjun", "Yasmine",
 }
 
 
@@ -1089,6 +1095,16 @@ async def parse_intent(query: str, provider: LLMProvider) -> dict:
         dict: INTENT_SCHEMA に準拠した Intent。
               最低限 {"intent_type": "...", "raw_query": "..."} を含む。
     """
+    deterministic = deterministic_lethal_intent(query)
+    if deterministic:
+        logger.debug(f"Lethal intent parsed deterministically: {deterministic}")
+        return deterministic
+
+    deterministic = deterministic_evaluate_combo_intent(query)
+    if deterministic:
+        logger.debug(f"Evaluate combo intent parsed deterministically: {deterministic}")
+        return deterministic
+
     deterministic = _deterministic_sequence_intent(query)
     if deterministic:
         logger.debug(f"Sequence intent parsed deterministically: {deterministic}")
@@ -1107,6 +1123,11 @@ async def parse_intent(query: str, provider: LLMProvider) -> dict:
     deterministic = _deterministic_move_query_intent(query)
     if deterministic:
         logger.debug(f"Move query intent parsed deterministically: {deterministic}")
+        return deterministic
+
+    deterministic = deterministic_combo_search_intent(query)
+    if deterministic:
+        logger.debug(f"Combo search intent parsed deterministically: {deterministic}")
         return deterministic
 
     deterministic = _deterministic_simple_intent(query)
@@ -1139,7 +1160,8 @@ async def parse_intent(query: str, provider: LLMProvider) -> dict:
     # intent_type がスキーマ外の値 (例: "punish_adv") の場合は lookup_move にフォールバック
     _VALID_INTENTS = {
         "lookup_move", "query_moves", "compare_moves", "explain_concept",
-        "punish_check", "combo_info", "sequence_analysis", "pressure_family_analysis",
+        "punish_check", "combo_info", "combo_search", "lethal_check", "evaluate_combo",
+        "sequence_analysis", "pressure_family_analysis",
         "matchup_interrupt_overview", "max_combo",
         "setplay_analysis", "general_question",
     }
@@ -1291,7 +1313,7 @@ async def parse_intent(query: str, provider: LLMProvider) -> dict:
             'Zangief', 'Blanka', 'Dhalsim', 'Akuma', 'Juri', 'Marisa',
             'Jamie', 'Kimberly', 'Lily', 'Manon', 'Rashid', 'Dee', 'Jay',
             'Ed', 'Terry', 'Mai', 'Elena', 'Ingrid', 'Alex', 'Bison',
-            'Viper', 'Honda', 'JP', 'Street', 'Fighter',
+            'Viper', 'Honda', 'JP', 'Street', 'Fighter', 'Arjun', 'Yasmine',
         }
         en_move_pattern = re.compile(r'(?<![A-Za-z])([A-Z][a-z]{1,}(?:\s+[A-Z][a-z]{1,})+)(?![A-Za-z])')
         for m in en_move_pattern.finditer(query):

@@ -417,7 +417,11 @@ def create_default_repository() -> KnowledgeRepository:
     """
     mode = os.environ.get("SF6_KNOWLEDGE_STORE", "disabled").casefold()
     if mode == "supabase":
-        return SupabaseKnowledgeRepository()
+        try:
+            return SupabaseKnowledgeRepository()
+        except Exception:  # noqa: BLE001
+            # Supabase 廃止・Read-Only モード時は安全に disabled へフォールバック
+            return DisabledKnowledgeRepository()
     if mode == "memory":
         return InMemoryKnowledgeRepository()
     return DisabledKnowledgeRepository()
