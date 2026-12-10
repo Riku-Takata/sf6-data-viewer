@@ -11,6 +11,7 @@ from typing import Any
 
 from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
+    clean_execution_note,
     evaluate_opponent_compatibility,
     normalize_combo_constraints,
     position_matches,
@@ -19,6 +20,7 @@ from sf6_engine.combo_constraints import (
 from sf6_engine.damage_engine import (
     build_master_index,
     calculate_combo_damage,
+    drive_cost_of,
     extract_stored_damage,
     resolve_move_row,
     sa_cost_of,
@@ -129,7 +131,7 @@ def evaluate_route_cost(
         row = resolve_move_row(mv, variants, primary)
         if row is None:
             return None
-        move_d = float(row.get("drive_cost") or 0.0)
+        move_d = drive_cost_of(row)
         if move_d > 0:
             if rem_drive <= 0:
                 burnout_feasible = False
@@ -524,6 +526,7 @@ def search_combos(
             "position": nc.position,
             "side_switch": carry.side_switch,
             "preconditions": nc.clean_preconditions,
+            "execution_note": clean_execution_note(c.get("notes"), max_len=110),
             "opponent_caution": opp_caution,
             "has_structured_opponent_meta": nc.has_structured_opponent_meta,
             "is_template_expansion": is_exp,
@@ -567,6 +570,16 @@ def search_combos(
                 -r["damage"],
             )
         )
+    elif purpose == "max_damage":
+        # 最大コンボ検索では BO 覚悟ルートも含めて純粋にダメージ降順で比較（BO要否は明示表示）
+        candidates.sort(
+            key=lambda r: (
+                -r["damage"],
+                1 if r["is_template_expansion"] else 0,
+                1 if r["requires_burnout"] else 0,
+                r["drive_cost"] + r["super_cost"],
+            )
+        )
     else:
         candidates.sort(
             key=lambda r: (
@@ -579,6 +592,98 @@ def search_combos(
 
     top = candidates[: max(1, top_k)]
     engine_ver = (combos_bundle.get("meta") or {}).get("damage_engine", "v1.8")
+
+    # purpose == "max_damage" 時のみ、DB 未登録の高火力 verified リンク再構成ルートを別枠で探索
+    tier2_max_candidates: list[dict[str, Any]] = []
+    if purpose == "max_damage":
+        links_bundle = st.get_links_bundle(mslug)
+        if links_bundle and (links_bundle.get("links") or []):
+            from sf6_engine.lethal_service import _tier2_search
+            from sf6_engine.macro_nodes import extract_macro_nodes, synthesize_macro_routes
+
+            rec_all_seqs = {tuple(c.get("moves") or []) for c in (combos_bundle.get("combos") or [])}
+            best_t1_dmg = top[0]["damage"] if top else 0
+            # 通常技始動最大も比較できるよう、HPHK(DI) 以外の Tier 1 最大を基準に探索
+            best_non_di_dmg = max(
+                (r["damage"] for r in candidates if r["moves"] and r["moves"][0] != "HPHK"),
+                default=0,
+            )
+            search_target = max(best_non_di_dmg + 1, 1)
+            macro_nodes = extract_macro_nodes(mslug, master_json, combos_bundle, master_index)
+            macro_covered = {m.super_move for m in macro_nodes} if eff_super >= 1 else set()
+            t2_best, t2_hits, _ = _tier2_search(
+                links_bundle,
+                combos_bundle,
+                master_json,
+                scaling,
+                master_index,
+                jp_map,
+                miner_slug=mslug,
+                target_hp=search_target,
+                starter=resolved_starter,
+                hit_state=hit_norm,
+                drive_bars=eff_drive,
+                super_bars=eff_super,
+                position=position,
+                prefer_ca=prefer_ca,
+                allow_burnout=allow_burnout,
+                after_perfect_parry=after_perfect_parry,
+                include_candidates=False,
+                max_depth=10,
+                time_budget_ms=650,
+                macro_covered_supers=macro_covered,
+            )
+            pool: list[dict[str, Any]] = []
+            seen_t2: set[tuple[str, ...]] = set()
+            for r in t2_hits:
+                key = tuple(r["moves"])
+                if key not in rec_all_seqs and key not in seen_t2:
+                    seen_t2.add(key)
+                    pool.append(r)
+            if t2_best.get("moves"):
+                key = tuple(t2_best["moves"])
+                if key not in rec_all_seqs and key not in seen_t2 and t2_best["damage"] > best_non_di_dmg:
+                    seen_t2.add(key)
+                    pool.append(t2_best)
+            if eff_super >= 1 and macro_nodes:
+                m_routes = synthesize_macro_routes(
+                    miner_slug=mslug,
+                    master_json=master_json,
+                    combos_bundle=combos_bundle,
+                    links_bundle=links_bundle,
+                    scaling_system=scaling,
+                    master_index=master_index,
+                    jp_map=jp_map,
+                    drive_bars=eff_drive,
+                    super_bars=eff_super,
+                    position=position,
+                    hit_state=hit_norm,
+                    starter=resolved_starter,
+                    opp_profile=opp_profile,
+                    prefer_ca=prefer_ca,
+                    allow_burnout=allow_burnout,
+                    after_perfect_parry=after_perfect_parry,
+                    medal_level=medal_level,
+                    existing_move_seqs=rec_all_seqs,
+                    time_budget_ms=200,
+                    top_k=3,
+                )
+                for mr in m_routes:
+                    key = tuple(mr["moves"])
+                    if key not in seen_t2 and mr["damage"] > best_non_di_dmg:
+                        seen_t2.add(key)
+                        pool.append(mr)
+            pool.sort(
+                key=lambda r: (
+                    -r["damage"],
+                    1 if r.get("requires_burnout") else 0,
+                    r["drive_cost"] + r["super_cost"],
+                )
+            )
+            # 最高火力（全体最大または通常技最大）を上回る未登録候補を最大2件提示
+            tier2_max_candidates = [
+                r for r in pool if r["damage"] > best_non_di_dmg or r["damage"] > best_t1_dmg
+            ][:2]
 
     # 結論先行の決定論サマリー生成 (ADR-036)
     char_ja = char_info["display_name_ja"]
@@ -601,8 +706,9 @@ def search_combos(
     if not top:
         lines.append("条件に一致する登録コンボは見つかりませんでした。")
     else:
-        lines.append(f"該当 {len(candidates)} 件中 上位 {len(top)} 件（計算基準: エンジン {engine_ver}）:")
-        for i, r in enumerate(top, 1):
+        display_top = top[:3] if (purpose == "max_damage" and tier2_max_candidates) else top
+        lines.append(f"該当 {len(candidates)} 件中 上位 {len(display_top)} 件（計算基準: エンジン {engine_ver}）:")
+        for i, r in enumerate(display_top, 1):
             tag = "[テンプレ展開]" if r["is_template_expansion"] else "[登録]"
             pos_tag = f"[{POSITION_LABELS_JA[r['position']]}]" if r["position"] in ("corner", "near_corner", "wall_splat", "stun") else ""
             ss_tag = "[位置入替]" if r["side_switch"] else ""
@@ -623,8 +729,19 @@ def search_combos(
             )
             if r["preconditions"]:
                 lines.append(f"   前提条件: {', '.join(r['preconditions'])}")
+            if r.get("execution_note"):
+                lines.append(f"   実行注記: {r['execution_note']}")
             if r["opponent_caution"]:
                 lines.append(f"   ⚠️ 相手条件注意: {r['opponent_caution']}")
+        if tier2_max_candidates:
+            lines.append("\n■ verifiedリンク再構成（未登録・高火力候補／ディレイ・距離は実戦要確認）")
+            for r in tier2_max_candidates:
+                bo = " ※要BO" if r.get("requires_burnout") else ""
+                mtag = f" [マクロ出典:{r['macro_source_combo_id']}]" if r.get("macro_source_combo_id") else ""
+                lines.append(
+                    f"- [再構成] {r['route']}\n"
+                    f"  ダメージ: **{r['damage']}** / 消費: D{r['drive_cost']:g}・SA{r['super_cost']}{bo}{mtag}"
+                )
         if any(r["is_template_expansion"] for r in top):
             lines.append("※[テンプレ展開]は始動→2手目の接続のみフレーム計算由来です。")
         if purpose in ("carry", "side_switch") and any(r["carry"]["source"] != "structured_db" for r in top):
@@ -646,6 +763,7 @@ def search_combos(
         "damage_engine": engine_ver,
         "total_matches": len(candidates),
         "combos": clean_top,
+        "tier2_max_candidates": tier2_max_candidates,
         "summary": "\n".join(lines),
     }
 

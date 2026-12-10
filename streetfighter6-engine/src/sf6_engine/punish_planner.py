@@ -22,6 +22,7 @@ from typing import Any
 from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
     OpponentQueryProfile,
+    clean_execution_note,
     evaluate_opponent_compatibility,
     normalize_combo_constraints,
     position_matches,
@@ -489,6 +490,7 @@ def _evaluate_best_route_for_setup(
             "position": nc.position,
             "side_switch": nc.side_switch,
             "preconditions": nc.clean_preconditions,
+            "execution_note": clean_execution_note(c.get("notes")),
             "opponent_caution": opp_caution,
             "spare_frames": spare_f,
         })
@@ -753,6 +755,8 @@ def _format_plan_summary(
         f"{rec_r['route']} (始動発生{rec_r['starter_startup_f']}F / 余裕+{rec_r['spare_frames']}F / "
         f"D{rec_r['drive_cost']:g} SA{rec_r['super_cost']})"
     )
+    if rec_r.get("execution_note"):
+        lines.append(f"  実行注記: {rec_r['execution_note']}")
 
     lines.append("")
     lines.append("セットアップ別比較（フレーム窓上成立）:")

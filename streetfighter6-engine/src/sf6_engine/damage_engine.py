@@ -201,6 +201,32 @@ def _get_hit_values(row: dict[str, Any], override: dict[str, Any] | None = None)
     return hits
 
 
+_OD_SPECIAL_NOT_RE = re.compile(
+    r"(?:PP|KK|LPMP|LPHP|MPHP|LKMK|LKHK|MKHK)(?:$|~|\s|\])"
+)
+
+
+def drive_cost_of(row: dict[str, Any] | None) -> float:
+    """マスター行からドライブゲージ消費量 (D本数) を取得する。
+
+    マスター側で `drive_cost=0/None` のまま欠損している OD 必殺技
+    （例: サガット `236MPHP` / ルーク `214PP`）を安全に 2.0 として補完する。
+    """
+    if row is None:
+        return 0.0
+    raw = row.get("drive_cost")
+    if raw is not None and float(raw) > 0:
+        return float(raw)
+    cat = (row.get("category") or "").lower()
+    if cat == "special":
+        name_en = str(row.get("name_en") or "")
+        name_ja = str(row.get("name_ja") or "")
+        notation = str(row.get("notation") or "")
+        if re.search(r"\bOD\b", name_en) or name_ja.startswith("OD ") or _OD_SPECIAL_NOT_RE.search(notation):
+            return 2.0
+    return 0.0
+
+
 def sa_cost_of(row: dict[str, Any] | None) -> int:
     """マスター行から SA ゲージ消費本数 (0〜3) を取得する。"""
     if row is None:

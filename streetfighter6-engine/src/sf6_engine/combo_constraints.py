@@ -16,6 +16,11 @@ from sf6_engine.store.memory_store import SF6DataStore
 # Wiki 抽出残骸として表示・判定から除去するノイズパターン
 _NOISE_PRE_RE = re.compile(r"^\s*(?:\|\}\}|anywhere\s*\|\}\}|anywhere\*?\s*\|\}\}|any|\*anywhere|anywhere\s*__\|.*)\s*$", re.IGNORECASE | re.DOTALL)
 _NOISE_TAIL_RE = re.compile(r"\s*\|\}\}.*$", re.DOTALL)
+_WIKI_BLOCK_TAIL_RE = re.compile(r"(?:\|\}\}|\}\}|</tabber>|==\s*[A-Z0-9 ]+\s*==|\{\{SF6-|\|-\|).*$", re.DOTALL)
+_INTERNAL_NOTE_TAG_RE = re.compile(
+    r"^(?:sa_strength_ignored|ground_hit|clean_hit|optional_variant|optional_super_cancel_variant|skip:.+|delay)$",
+    re.IGNORECASE,
+)
 
 _BIG_BODY_NOTE_RE = re.compile(
     r"\b(?:for\s+)?big\s*bod(?:y|ies)\b|\blarge\s*bod(?:y|ies)\b|デカキャラ限定|大柄限定",
@@ -125,6 +130,39 @@ class NormalizedComboConstraints:
     crouch_whiff_warning: bool = False
     has_structured_opponent_meta: bool = False
     clean_preconditions: list[str] = field(default_factory=list)
+
+
+def clean_execution_note(raw_notes: Any, *, max_len: int = 160) -> str | None:
+    """コンボの `notes` から Wiki 構文残骸や内部タグを除去し、実戦の実行注記（ディレイ・スイートスポット等）を返す。"""
+    if not raw_notes:
+        return None
+    if isinstance(raw_notes, list):
+        parts: list[str] = []
+        has_delay = False
+        for item in raw_notes:
+            s = str(item).strip()
+            if not s:
+                continue
+            if s.lower() == "delay":
+                has_delay = True
+                continue
+            if _INTERNAL_NOTE_TAG_RE.match(s):
+                continue
+            s = _WIKI_BLOCK_TAIL_RE.sub("", s).strip()
+            if s and s not in parts:
+                parts.append(s)
+        if has_delay and not any("delay" in p.lower() or "ディレイ" in p or "遅らせ" in p for p in parts):
+            parts.insert(0, "ディレイ(遅らせ)必要")
+        text = " / ".join(parts)
+    else:
+        text = _WIKI_BLOCK_TAIL_RE.sub("", str(raw_notes)).strip()
+        text = re.sub(r"\s+", " ", text).strip()
+
+    if not text or _NOISE_PRE_RE.match(text):
+        return None
+    if len(text) > max_len:
+        text = text[: max_len - 1].rstrip() + "…"
+    return text
 
 
 def clean_preconditions(raw_pre: list[Any] | None) -> list[str]:

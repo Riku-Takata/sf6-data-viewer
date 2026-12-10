@@ -16,6 +16,8 @@ from sf6_engine.damage_engine import sa_cost_of
 _TOKEN_RE = re.compile(r"([+-]?\d+)(?:\s*[xX×]\s*(\d+))?")
 _GROUND_AIR_SPLIT_RE = re.compile(r"\s*/\s*")
 _PARENS_AIR_RE = re.compile(r"\(([^)]*air[^)]*)\)", re.IGNORECASE)
+_GROUND_LAUNCH_ADV_RE = re.compile(r"\b(?:H?KD|Launch)\b", re.IGNORECASE)
+_GROUND_STAGGER_ADV_RE = re.compile(r"\b(?:Stagger|Crumple|Spin)\b", re.IGNORECASE)
 
 # コンボ継続が可能な非シネマティック SA（設置弾・インストール・壁バウンド等）。
 # これ以外の SA3/CA はすべてシネマティック終了として追撃を禁止する。
@@ -139,22 +141,62 @@ def _at(seq: tuple[int, ...], idx: int) -> int:
     return seq[idx] if idx < len(seq) else seq[-1]
 
 
+def is_ground_launcher(row: dict[str, Any] | None, hit_state: str = "normal") -> bool:
+    """地上ヒット時に相手を空中（浮き）状態へ遷移させる技かを `frame.hit_adv` / `punish_adv` から判定する。
+
+    - サガット `6HK` (`hit_adv='+7'`, `punish_adv='+21 Stagger'`, `juggle.start='1[0 PC]'`) のように
+      地上有利または膝崩れ (Stagger / Crumple / Spin) になる技は空中遷移させない。
+    - `KD` / `Launch` を持つ浮かせ・ダウン技のみ空中遷移候補とする。
+    """
+    if not row:
+        return False
+    fr = row.get("frame") or {}
+    adv = str(
+        fr.get("punish_adv")
+        if (hit_state == "punish_counter" and fr.get("punish_adv"))
+        else fr.get("hit_adv") or ""
+    )
+    if not adv:
+        return True  # frame 情報欠損時は juggle プロファイル判定へフォールバック
+    if _GROUND_STAGGER_ADV_RE.search(adv):
+        return False
+    return bool(_GROUND_LAUNCH_ADV_RE.search(adv))
+
+
 def step_juggle_state(
     airborne: bool,
     juggle_count: int,
     profile: MoveJuggleProfile,
     hit_count: int,
+    *,
+    row: dict[str, Any] | None = None,
+    hit_state: str = "normal",
+    next_link: str | None = None,
 ) -> tuple[bool, int] | None:
     """1技の全ヒットを通してジャグル状態を遷移させる。接続不可なら None を返す。"""
     hits = max(1, hit_count)
     cur_air = airborne
     jc = juggle_count
 
+    if not cur_air:
+        if row is not None:
+            cat = (row.get("category") or "").lower()
+            # 多段の地上通常技（例: サガット 4HP, 5HK）を cancel / DRC する場合は
+            # 浮かせ段の前に地上キャンセルされるため地上状態を維持する
+            if cat == "ground_normal" and hits > 1 and next_link in ("cancel", "drive_rush_cancel"):
+                return False, 0
+            if not is_ground_launcher(row, hit_state=hit_state):
+                return False, 0
+
     for h in range(hits):
         if cur_air:
             st = _at(profile.air_start, h)
             inc = _at(profile.air_inc, h)
             lim = _at(profile.air_limit, h)
+            # 多段技で初段 limit=0 だが後段 limit>=1（例: サガット 4HP limit='0,2' / 5HK limit='0,1' の
+            # 遅らせ2段目空中当て）は初段スカしを許容する
+            if lim == 0 and hits > 1 and max(profile.air_limit) >= 1:
+                continue
             if lim < 0 or st < 0:
                 return None
             if not (st <= jc <= lim):
