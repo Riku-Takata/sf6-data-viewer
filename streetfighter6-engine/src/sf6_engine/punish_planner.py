@@ -42,6 +42,7 @@ from sf6_engine.damage_engine import (
 from sf6_engine.lethal_service import _resolve_target_hp, _tier2_search
 from sf6_engine.macro_nodes import extract_macro_nodes, synthesize_macro_routes
 from sf6_engine.punish_service import check_punish_data
+from sf6_engine.spatial_carry import estimate_combo_carry
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 _JUMP_SPD_RE = re.compile(r"(\d+)\s*\+\s*(\d+)\s*\+\s*(\d+)")
@@ -663,6 +664,18 @@ def _evaluate_best_route_for_setup(
 
     best = candidates[0]
     best["lethal"] = (best["damage"] >= target_hp) if target_hp is not None else None
+    setup_dist = float(setup.get("distance_moved") or 0.0) if setup["action_id"] in ("micro_walk", "fwd_dash", "reposition_to_corner") else 0.0
+    carry = estimate_combo_carry(
+        best["moves"],
+        best["link_types"],
+        master_json=master_json,
+        master_index=master_index,
+        start_position=target_pos,
+        setup_distance=setup_dist,
+        raw_dr_starter=raw_dr_starter,
+    )
+    best["carry"] = carry.to_dict()
+    best["carry_badge"] = carry.short_badge()
     return {
         "best_route": best,
         "spare_frames": best["spare_frames"],
@@ -776,10 +789,11 @@ def _format_plan_summary(
         cond_mark = " ※間合い条件あり" if p.get("conditional_spacing") else ""
         bo_mark = " [BO]" if br["requires_burnout"] else ""
         c_mark = " [⚠条件付]" if br.get("opponent_caution") else ""
+        carry_mark = f" / {br['carry_badge']}" if br.get("carry_badge") else ""
         lines.append(
             f"・{p['label_ja']} [{POSITION_LABELS_JA.get(p['target_position'], p['target_position'])}]{cond_mark}: "
             f"{br['damage']}{d_str}{bo_mark}{c_mark} | {br['route']} "
-            f"(始動{br['starter_startup_f']}F, 残余+{br['spare_frames']}F, D{br['drive_cost']:g}/SA{br['super_cost']})"
+            f"(始動{br['starter_startup_f']}F, 残余+{br['spare_frames']}F, D{br['drive_cost']:g}/SA{br['super_cost']}{carry_mark})"
         )
 
     if infeasible:
