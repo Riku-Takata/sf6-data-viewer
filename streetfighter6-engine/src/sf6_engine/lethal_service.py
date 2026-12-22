@@ -263,6 +263,11 @@ def _tier2_search(
     max_depth: int,
     time_budget_ms: int,
     macro_covered_supers: set[str] | None = None,
+    edge_priority: dict[tuple[str, str, str], int] | None = None,
+    node_budget: int | None = None,
+    excluded_sequences: set[tuple[str, ...]] | None = None,
+    search_stats: dict[str, Any] | None = None,
+    require_hit_evidence: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
     """Branch-and-Bound + 多段ジャグル状態機械 + SA終了ガード + 位置別リンク制約による再構成探索。"""
     variants, primary = master_index
@@ -272,11 +277,13 @@ def _tier2_search(
     verified_self_loops: set[str] = set()
     _kd_re = re.compile(r"\b(?:H?KD|Launch|Crumple|Stagger|Spin)\b", re.IGNORECASE)
     _num_re = re.compile(r"([+-]?\d+)")
+    _startup_re = re.compile(r"(\d+)(?:\s*\(\s*(\d+)\s*\))?")
+    _stagger_adv_re = re.compile(r"([+-]\d+)\s+Stagger", re.IGNORECASE)
 
     def _p_int(val: Any) -> int | None:
         if isinstance(val, int) and not isinstance(val, bool):
             return val
-        m = _num_re.match(str(val or "").strip())
+        m = _num_re.fullmatch(str(val or "").strip())
         return int(m.group(1)) if m else None
 
     for lk in links:
@@ -290,7 +297,6 @@ def _tier2_search(
             continue
         # 汚染リンク（'/' 誤展開由来の接続不能 ground_normal link / キャンセル不可技 cancel / 地上通常技生DR）を除外
         r_from = primary.get(frm)
-        r_to = primary.get(to)
         lt = lk.get("link_type", "link")
         if r_from and (r_from.get("category") or "").lower() == "ground_normal":
             cancels = [str(x).strip() for x in (r_from.get("cancel_routes") or []) if str(x).strip()]
@@ -301,19 +307,15 @@ def _tier2_search(
             is_kd = bool(_kd_re.search(ha_raw) or _kd_re.search(pa_raw))
             if lt == "raw_drive_rush" and not is_kd:
                 continue
-            if lt == "link" and r_to and (r_to.get("category") or "").lower() == "ground_normal" and not is_kd and "~" not in to:
-                ha = _p_int(ha_raw)
-                st2 = _p_int((r_to.get("frame") or {}).get("startup"))
-                cond_ht = (lk.get("conditions") or {}).get("hit_type", "normal")
-                if ha is not None and st2 is not None:
-                    # normal ヒット辺なのに hit_adv + 2 < startup (持続当てでも届かない) → '/' 誤展開汚染辺
-                    # (例: ケン 5HP(+3) -> 2HP(8F), 5MP(+4) -> 5HP(10F))
-                    max_adv = ha + (4 if cond_ht == "punish_counter" else 2 if cond_ht == "counter_hit" else 0)
-                    if max_adv + 2 < st2:
-                        continue
         edges[frm].append(lk)
         if conf == "verified" and frm == to:
             verified_self_loops.add(frm)
+
+    if edge_priority:
+        for outgoing in edges.values():
+            outgoing.sort(key=lambda edge: edge_priority.get(
+                (edge["from"], edge["to"], edge.get("link_type", "link")), len(edge_priority)
+            ))
 
     starters = (
         [starter]
@@ -335,6 +337,52 @@ def _tier2_search(
         move_dmg[notation] = sum(hits) if hits else 0
         juggle_profiles[notation] = MoveJuggleProfile.from_master_row(row)
 
+    # Key evidence by the route up to contact, including rush and cancel inputs.
+    # A hit annotation from a different prefix cannot establish this contact.
+    partial_moves = {
+        name for name, row in primary.items() if (row.get("properties") or {}).get("partial_hit")
+    }
+    hit_evidence = defaultdict(dict)
+    if require_hit_evidence:
+        for record in (combos_bundle or {}).get("combos", []):
+            sequence = record.get("moves") or []
+            types = tuple(link.get("link_type", "link") for link in record.get("links") or [])
+            constraints = normalize_combo_constraints(record)
+            usable = (
+                record.get("validation_status") == "verified"
+                and not record.get("record_type")
+                and normalize_hit_state(record.get("starter_condition")) == hit_state
+                and constraints.position in {"any", position}
+                and constraints.spacing == constraints.stance == constraints.body_size
+                    == constraints.height == constraints.crouch_hurtbox == "any"
+                and not (constraints.specific_characters or constraints.excluded_characters)
+                and not record.get("resource_requirements")
+                and all(tag in {"any", "anywhere", position} for tag in record.get("preconditions") or [])
+                and len(types) == len(sequence) - 1
+            )
+            for i, move in enumerate(sequence):
+                override = (record.get("move_overrides") or {}).get(str(i)) or {}
+                stages = override.get("hits_connected")
+                if not isinstance(stages, list) or not stages or any(
+                    type(stage) is not int or not 1 <= stage <= hit_count.get(move, 1) for stage in stages
+                ) or stages != sorted(set(stages)):
+                    continue
+                if len(stages) < hit_count.get(move, 1):
+                    partial_moves.add(move)
+                if not usable:
+                    continue
+                key = (tuple(sequence[:i + 1]), types[:i])
+                evidence = hit_evidence[key].setdefault(tuple(stages), {"records": set(), "next": set()})
+                evidence["records"].add(record["combo_id"])
+                if i < len(types):
+                    evidence["next"].add((sequence[i + 1], types[i]))
+
+    contacts_excluded = 0
+
+    def contact(moves: list[str], types: list[str]) -> tuple[int, ...]:
+        evidence = hit_evidence.get((tuple(moves), tuple(types)), {})
+        return next(iter(evidence)) if len(evidence) == 1 else ()
+
     def transition(
         airborne: bool,
         jc: int,
@@ -343,6 +391,7 @@ def _tier2_search(
         row: dict[str, Any] | None = None,
         step_hit_state: str = "normal",
         next_link: str | None = None,
+        stages: tuple[int, ...] = (),
     ) -> tuple[bool, int] | None:
         prof = juggle_profiles.get(notation)
         if prof is None:
@@ -355,6 +404,7 @@ def _tier2_search(
             row=row if row is not None else primary.get(notation),
             hit_state=step_hit_state,
             next_link=next_link,
+            hit_indices=tuple(stage - 1 for stage in stages) if stages else None,
         )
 
     normal_dmg = sorted(
@@ -390,11 +440,18 @@ def _tier2_search(
     def eval_dmg(moves: list[str], ltypes: list[str]) -> int | None:
         key = (tuple(moves), tuple(ltypes))
         if key not in _cache:
+            overrides = {
+                str(i): {"hits_connected": list(stages)}
+                for i, move in enumerate(moves)
+                if require_hit_evidence and move in partial_moves
+                if (stages := contact(moves[:i + 1], ltypes[:i]))
+            }
             res = calculate_combo_damage(
                 moves,
                 master_json,
                 scaling_system,
                 ltypes,
+                move_overrides=overrides,
                 hit_state=hit_state,
                 after_perfect_parry=after_perfect_parry,
                 prefer_ca=prefer_ca,
@@ -436,6 +493,7 @@ def _tier2_search(
         specials_used: dict[str, int],
         install_active: bool,
     ):
+        nonlocal contacts_excluded
         last_mv = moves[-1]
         last_row = resolve_move_row(last_mv, variants, primary, prefer_ca=prefer_ca)
         # シネマティック SA (SA3/CA 等) および Layer B マクロで原子的管理される SA は
@@ -456,10 +514,22 @@ def _tier2_search(
 
         last_step_hit = hit_state if len(moves) == 1 else "normal"
         last_cat = ((last_row or {}).get("category") or "").lower()
+        last_stages = contact(moves, ltypes) if require_hit_evidence and last_mv in partial_moves else ()
 
         for e in edges.get(last_mv, []):
             to_mv = e["to"]
             lt = e.get("link_type", "link")
+            if last_stages:
+                continuations = hit_evidence[(tuple(moves), tuple(ltypes))][last_stages]["next"]
+                if (to_mv, lt) not in continuations:
+                    contacts_excluded += 1
+                    continue
+            to_stages = ()
+            if require_hit_evidence and to_mv in partial_moves:
+                to_stages = contact(moves + [to_mv], ltypes + [lt])
+                if not to_stages:
+                    contacts_excluded += 1
+                    continue
             # 非現実的な同一通常技の連続ループを抑制:
             # - 設置SA中の必殺技: 最大3回
             # - DRC 経由の通常技ループ (例: 5HK > DRC > 5HK > DRC > 5HK): D3消費を伴うため最大3回許可
@@ -498,11 +568,43 @@ def _tier2_search(
                 row=last_row,
                 step_hit_state=last_step_hit,
                 next_link=lt,
+                stages=last_stages,
             )
             if post_last is None:
                 continue
+            if e.get("ground_only") and (pre_airborne or post_last[0]):
+                continue
+            # A graph edge may come from a different setup. Use the current
+            # route's hit advantage for an ordinary grounded link.
+            if (lt == "link" and not last_stages and not pre_airborne and not post_last[0]
+                    and last_cat == "ground_normal"
+                    and (row.get("category") or "").lower() == "ground_normal"
+                    and "~" not in to_mv):
+                frame = (last_row or {}).get("frame") or {}
+                advantage = _p_int(frame.get("hit_adv"))
+                startup = _startup_re.fullmatch(str((row.get("frame") or {}).get("startup")).strip())
+                if advantage is not None and startup:
+                    # For a two-hit notation such as 10(12), stage 2 first
+                    # makes contact on 12, not on the first active frame.
+                    startup_frames = int(startup.group(1))
+                    if to_stages and to_stages[0] > 1:
+                        if to_stages[0] != 2 or not startup.group(2):
+                            contacts_excluded += 1
+                            continue
+                        startup_frames = int(startup.group(2))
+                    if last_step_hit == "punish_counter":
+                        punish_raw = str(frame.get("punish_adv") or "").strip()
+                        stagger = _stagger_adv_re.fullmatch(punish_raw)
+                        punish_adv = int(stagger.group(1)) if stagger else _p_int(punish_raw)
+                        advantage = punish_adv if punish_adv is not None else advantage + 4
+                    elif last_step_hit == "counter_hit":
+                        advantage += 2
+                    if ltypes and ltypes[-1] in ("drive_rush_cancel", "raw_drive_rush"):
+                        advantage += 4
+                    if advantage < startup_frames:
+                        continue
             # to_mv がこの時点でヒット可能かを仮評価（最終段として成立するかも確認）
-            if transition(post_last[0], post_last[1], to_mv, row=row) is None:
+            if transition(post_last[0], post_last[1], to_mv, row=row, stages=to_stages) is None:
                 continue
             d = step_drive(e, row)
             ok_d, next_rem_d = can_spend_drive(rem_drive, d)
@@ -529,6 +631,9 @@ def _tier2_search(
         install_active: bool,
     ) -> None:
         nonlocal timed_out, node_visits
+        if node_budget is not None and node_visits >= node_budget:
+            timed_out = True
+            return
         node_visits += 1
         if node_visits % 128 == 0 and time.monotonic() > deadline:
             timed_out = True
@@ -536,7 +641,8 @@ def _tier2_search(
         if timed_out or total is None:
             return
 
-        if len(moves) >= 2:
+        key = tuple(moves)
+        if len(moves) >= 2 and (not excluded_sequences or key not in excluded_sequences):
             if total > best["damage"]:
                 best.update({
                     "damage": total,
@@ -546,7 +652,6 @@ def _tier2_search(
                     "super_cost": super_used,
                     "requires_burnout": drive_used > drive_bars + 1e-9,
                 })
-            key = tuple(moves)
             if total >= target_hp and key not in seen_routes:
                 seen_routes.add(key)
                 lethal_paths.append({
@@ -585,6 +690,9 @@ def _tier2_search(
     for st_mv in starters:
         if timed_out:
             break
+        if require_hit_evidence and st_mv in partial_moves and not contact([st_mv], []):
+            contacts_excluded += 1
+            continue
         row = resolve_move_row(st_mv, variants, primary, prefer_ca=prefer_ca)
         if row is None:
             continue
@@ -604,10 +712,25 @@ def _tier2_search(
 
     if best["moves"]:
         best["route"] = format_route_readable(best["moves"], best["link_types"], variants, primary, jp_map)
+        if require_hit_evidence:
+            best["hit_evidence"] = []
+            for i, move in enumerate(best["moves"]):
+                if move not in partial_moves:
+                    continue
+                key = (tuple(best["moves"][:i + 1]), tuple(best["link_types"][:i]))
+                stages = next(iter(hit_evidence[key]))
+                best["hit_evidence"].append({
+                    "move": move, "index": i, "hits_connected": list(stages),
+                    "records": sorted(hit_evidence[key][stages]["records"]),
+                })
 
     lethal_paths.sort(
         key=lambda r: (1 if r["requires_burnout"] else 0, -r["damage"], r["drive_cost"] + r["super_cost"])
     )
+    if search_stats is not None:
+        search_stats.update(nodes=node_visits, budget_exhausted=timed_out)
+        if require_hit_evidence:
+            search_stats["hit_context_exclusions"] = contacts_excluded
     return best, lethal_paths, timed_out
 
 
