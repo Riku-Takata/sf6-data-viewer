@@ -150,6 +150,64 @@ class TestLayerCJuggleAndTier2(unittest.TestCase):
             )
 
 
+    def test_tier2_checks_ground_link_against_current_hit_advantage(self) -> None:
+        master = self.store.get_master("sagat")
+        index = build_master_index(master)
+        links = {"links": [
+            {"from": source, "to": target, "link_type": "link", "confidence": "verified"}
+            for source, target in [("6HK", "5MP"), ("5MP", "5MP"), ("5MP", "4HP"), ("5MP", "5HK")]
+        ]}
+
+        def search(starter: str):
+            return _tier2_search(
+                links, None, master, self.store.get_scaling_system(), index, {},
+                miner_slug="sagat", target_hp=1, starter=starter,
+                hit_state="punish_counter", drive_bars=0, super_bars=0,
+                position="corner", prefer_ca=False, allow_burnout=False,
+                after_perfect_parry=False, include_candidates=False, max_depth=4,
+                time_budget_ms=300,
+            )
+
+        best, candidates, _ = search("6HK")
+        self.assertEqual(best["moves"], ["6HK", "5MP", "5MP"])
+        self.assertFalse(any("4HP" in candidate["moves"] for candidate in candidates))
+        self.assertFalse(any("5HK" in candidate["moves"] for candidate in candidates))
+        _, candidates, _ = search("5MP")
+        self.assertIn(["5MP", "4HP"], [candidate["moves"] for candidate in candidates])
+
+
+    def test_tier2_uses_recorded_stage_startup_and_does_not_borrow_other_prefixes(self) -> None:
+        master = self.store.get_master("sagat")
+        index = build_master_index(master)
+        links = {"links": [
+            {"from": starter, "to": "5HK", "link_type": "link", "confidence": "verified"}
+            for starter in ("5MP", "6HK")
+        ]}
+
+        def search(starter: str, recorded_starter: str, stage: int):
+            record = {
+                "combo_id": "stage-fixture", "validation_status": "verified",
+                "starter_condition": "punish_counter", "moves": [recorded_starter, "5HK"],
+                "links": [{"link_type": "link"}],
+                "move_overrides": {"1": {"hits_connected": [stage]}},
+            }
+            best, _, _ = _tier2_search(
+                links, {"combos": [record]}, master, self.store.get_scaling_system(), index, {},
+                miner_slug="sagat", target_hp=1, starter=starter, hit_state="punish_counter",
+                drive_bars=0, super_bars=0, position="corner", prefer_ca=False,
+                allow_burnout=False, after_perfect_parry=False, include_candidates=False,
+                max_depth=2, time_budget_ms=300, require_hit_evidence=True,
+            )
+            return best
+
+        first = search("5MP", "5MP", 1)
+        self.assertEqual(first["hit_evidence"][0]["hits_connected"], [1])
+        self.assertIsNone(search("5MP", "5MP", 2)["moves"])  # +10F does not reach stage 2 at 12F.
+        self.assertIsNone(search("5MP", "6HK", 1)["moves"])
+        second = search("6HK", "6HK", 2)
+        self.assertEqual(second["hit_evidence"][0]["hits_connected"], [2])
+
+
 class TestLayerAPunishPlanner(unittest.TestCase):
     def test_parse_jump_speed_variants(self) -> None:
         self.assertEqual(parse_jump_speed("4+38+3"), (4, 38, 3))

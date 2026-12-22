@@ -170,6 +170,7 @@ def step_juggle_state(
     row: dict[str, Any] | None = None,
     hit_state: str = "normal",
     next_link: str | None = None,
+    hit_indices: tuple[int, ...] | None = None,
 ) -> tuple[bool, int] | None:
     """1技の全ヒットを通してジャグル状態を遷移させる。接続不可なら None を返す。"""
     hits = max(1, hit_count)
@@ -181,19 +182,19 @@ def step_juggle_state(
             cat = (row.get("category") or "").lower()
             # 多段の地上通常技（例: サガット 4HP, 5HK）を cancel / DRC する場合は
             # 浮かせ段の前に地上キャンセルされるため地上状態を維持する
-            if cat == "ground_normal" and hits > 1 and next_link in ("cancel", "drive_rush_cancel"):
+            if hit_indices is None and cat == "ground_normal" and hits > 1 and next_link in ("cancel", "drive_rush_cancel"):
                 return False, 0
             if not is_ground_launcher(row, hit_state=hit_state):
                 return False, 0
 
-    for h in range(hits):
+    for h in hit_indices if hit_indices is not None else range(hits):
         if cur_air:
             st = _at(profile.air_start, h)
             inc = _at(profile.air_inc, h)
             lim = _at(profile.air_limit, h)
             # 多段技で初段 limit=0 だが後段 limit>=1（例: サガット 4HP limit='0,2' / 5HK limit='0,1' の
             # 遅らせ2段目空中当て）は初段スカしを許容する
-            if lim == 0 and hits > 1 and max(profile.air_limit) >= 1:
+            if hit_indices is None and lim == 0 and hits > 1 and max(profile.air_limit) >= 1:
                 continue
             if lim < 0 or st < 0:
                 return None
