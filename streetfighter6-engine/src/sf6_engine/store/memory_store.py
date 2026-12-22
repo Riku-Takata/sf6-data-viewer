@@ -586,6 +586,15 @@ class SF6DataStore:
                 if isinstance(data, dict):
                     new_links[slug] = data
 
+        # combo_service がこのモジュールを読み込むため、循環 import を避けてここで読む
+        from sf6_engine.combo_recheck import recheck_damage_flags
+
+        restored = sum(
+            recheck_damage_flags(bundle.get("combos") or [], new_masters[slug], scaling)
+            for slug, bundle in new_combos.items()
+            if slug in new_masters
+        )
+
         # 04_bot_assets のロード
         slug_map = self._read_json(assets_dir / "char_slug_map.json", None)
         if not isinstance(slug_map, list) or not slug_map:
@@ -679,6 +688,7 @@ class SF6DataStore:
             "combo_files": len(new_combos),
             "link_files": len(new_links),
             "total_combos": sum(len(d.get("combos") or []) for d in new_combos.values()),
+            "damage_flags_cleared": restored,
             "capcom_moves": len(new_tables["move_latest"]),
             "sc_moves": len(sc_moves),
             "doc_chunks": len(doc_chunks),
