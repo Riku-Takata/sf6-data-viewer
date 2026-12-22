@@ -44,6 +44,7 @@ from sf6_engine.combo_service import (
     resolve_notation_in_master,
 )
 from sf6_engine.damage_engine import (
+    ENGINE_VERSION,
     build_master_index,
     calculate_combo_damage,
     drive_cost_of,
@@ -592,7 +593,7 @@ def _tier2_search(
         if not ok_d or s0 > super_bars:
             continue
         total0 = eval_dmg([st_mv], [])
-        inc0 = int(((row.get("scaling") or {}).get("combo_extra_hits")) or 1)
+        inc0 = 1  # 追加補正はコンボに組み込んだときだけで、始動技には掛からない
         init_sp = {st_mv: 1} if is_special_or_di(st_mv, row) else {}
         init_inst = is_projectile_or_install_super(miner_slug, st_mv, row)
         dfs(
@@ -1086,7 +1087,7 @@ def check_lethal(
     if include_candidates and t3_best.get("moves"):
         lines.append(f"- [参考/candidate込み] 最大: {t3_best['damage']}（{t3_best['route']}）")
 
-    engine_ver = (combos_bundle.get("meta") or {}).get("damage_engine", "v1.8")
+    engine_ver = ENGINE_VERSION
     foot_notes = [f"計算基準: エンジン {engine_ver} / コンボ中ゲージ回収は未計上（保守側）"]
     if opp_profile.has_body_or_stance_filter and (
         not shown_entries or any(not r.get("has_structured_opponent_meta") for r in shown_entries)
