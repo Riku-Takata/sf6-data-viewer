@@ -1,12 +1,18 @@
-"""SF6 コンボダメージ計算エンジン (sf6-combo-miner v1.8 互換)。
+"""SF6 コンボダメージ計算エンジン (v1.9: sf6-combo-miner v1.8 の始動補正を修正)。
 
 典拠:
   - SuperCombo Wiki `Street Fighter 6/Game_Data#Damage_Scaling`
   - `00_master/scaling_system.json`
   - `01_artifacts/engine_v1_8_2026-12-05.md` / `lethal_checker_v1.md`
 
-全32キャラ・3,634件の有効コンボ保存値 (`damage_calc_v1_8`) およびマノン メダルLv別テーブルと
-突合検証済みの決定論エンジン。
+v1.9 (2026-12-22) の変更:
+  - 始動補正 x% は次の 1 ヒットで消えず、100 → (100-x) → 以後 10% ずつ下がり続ける。
+    途中のドライブラッシュでも消えない。
+  - `Combo (N hits)` / `Combo (x% extra)` は「コンボに組み込んだとき」の補正なので始動技には掛けない。
+  - ジャンプ弱始動には弱始動の補正を掛けない。
+  根拠: `damage_calc` とは別に記録された報告値 `damage_reported` と、対戦映像の実測ダメージ。
+
+DB の `damage_calc` / `damage_calc_v1_8` は旧規則の値なので、始動補正を持つコンボでは一致しない。
 """
 from __future__ import annotations
 
@@ -14,12 +20,15 @@ import math
 import re
 from typing import Any
 
+ENGINE_VERSION = "v1.9"
+
 _DEFAULT_GENERAL_RATES = [100, 100, 80, 70, 60, 50, 40, 30, 20, 10]
 _DEFAULT_LIGHT_RATES = [100, 80, 70, 60, 50, 40, 30, 20, 10, 10]
 
 # light_normal_or_2mk_starter_pct 列を使う始動技表記 (SuperCombo Game_Data 準拠)
+# ジャンプ弱は全キャラの技データに始動補正が無く、実戦映像でも 100/100/80 なので含めない
 _LIGHT_STARTERS = frozenset({
-    "5LP", "2LP", "5LK", "2LK", "j.LP", "j.LK", "nj.LP", "nj.LK",
+    "5LP", "2LP", "5LK", "2LK",
     "2MK", "4LP", "6LP", "4LK", "6LK", "3LP", "3LK",
 })
 
@@ -275,6 +284,14 @@ def _table_rate(rates: list[int], idx: int) -> int:
     return rates[-1]
 
 
+def _starter_scaled_rate(general_pct: int, starter_pct: int, idx: int) -> int:
+    """始動補正 x% の技から始めたコンボの補正率 (idx は 0 始まりの補正段数)。
+
+    x=20 は弱始動テーブル (100/80/70/60/...) と同じ並びになる。
+    """
+    return min(general_pct, max(10, 100 - starter_pct - 10 * (max(idx, 1) - 1)))
+
+
 def calculate_combo_damage(
     moves: list[str],
     master_json: dict[str, Any],
@@ -289,7 +306,7 @@ def calculate_combo_damage(
     raw_dr_starter: bool = False,
     master_index: tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, Any] | None:
-    """コンボの総ダメージおよび各技の補正・ダメージ内訳を v1.8 規則で算出する。"""
+    """コンボの総ダメージおよび各技の補正・ダメージ内訳を v1.9 規則で算出する。"""
     if not moves:
         return None
 
@@ -329,7 +346,8 @@ def calculate_combo_damage(
     scale_idx = 0
     dr_active = False
     use_light_table = False
-    pending_starter_pct: int | None = None
+    starter_pct: int | None = None  # コンボ全体に効く始動補正
+    pending_starter_pct: int | None = None  # 0 ヒット始動 (構え・設置) の直後 1 ヒットだけに掛ける分
     extra_penalty_pct = 0
     di_starter = moves[0] == "HPHK"
 
@@ -362,7 +380,6 @@ def calculate_combo_damage(
         link_in = in_links[pos]
         if pos > 0 and link_in in ("drive_rush_cancel", "raw_drive_rush"):
             dr_active = True
-            # DR リンクを挟むと始動補正は消費される (Calibration 2026-11-30)
             pending_starter_pct = None
 
         m_sc = row.get("scaling") or {}
@@ -391,6 +408,8 @@ def calculate_combo_damage(
 
         rates = light_rates if use_light_table else general_rates
         base_pct = _table_rate(rates, scale_idx)
+        if pos > 0 and starter_pct is not None:
+            base_pct = _starter_scaled_rate(_table_rate(general_rates, scale_idx), starter_pct, scale_idx)
 
         eff_pct = float(base_pct)
         if dr_active:
@@ -429,19 +448,19 @@ def calculate_combo_damage(
         idx_before = scale_idx
         if pos == 0:
             sp = m_sc.get("starter_scaling_pct")
-            if notation in _LIGHT_STARTERS and not di_starter:
-                use_light_table = True
-                if sp is not None and sp != 20:
-                    pending_starter_pct = int(sp)
-            elif sp is not None and not di_starter:
-                pending_starter_pct = int(sp)
+            if not di_starter:
+                use_light_table = notation in _LIGHT_STARTERS
+                if sp is not None:
+                    starter_pct = int(sp)
             if raw_dr_starter:
                 dr_active = True
 
-        inc = int(m_sc["combo_extra_hits"]) if m_sc.get("combo_extra_hits") is not None else 1
+        # 追加補正は「コンボに組み込んだとき」だけ。始動技には掛からない
+        extra_hits = m_sc.get("combo_extra_hits") if pos > 0 else None
+        inc = int(extra_hits) if extra_hits is not None else 1
         scale_idx += inc
 
-        if m_sc.get("combo_extra_pct") is not None:
+        if pos > 0 and m_sc.get("combo_extra_pct") is not None:
             extra_penalty_pct += int(m_sc["combo_extra_pct"])
 
         per_move.append({
@@ -473,7 +492,7 @@ def calculate_combo_damage(
 
 
 def extract_stored_damage(combo: dict[str, Any]) -> int | None:
-    """バージョン非依存で DB の保存ダメージ (`damage_calc` / `damage_calc_v*`) を取り出す。"""
+    """旧規則 (v1.8 以前) で計算された DB の保存ダメージ (`damage_calc` / `damage_calc_v*`) を取り出す。"""
     if "damage_calc" in combo and combo["damage_calc"] is not None:
         return int(combo["damage_calc"])
     best_ver: tuple[int, ...] = ()

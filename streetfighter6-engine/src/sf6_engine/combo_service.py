@@ -1,7 +1,7 @@
 """SF6 コンボ検索・任意レシピ検算サービス (Google Drive `sf6-combo-miner` ベース)。
 
 現行 `combo_engine.py`（ダメージ補正なしの単純ビームサーチ）を置き換え、
-Muse が管理する `00_master/`・`03_db/latest/` と `damage_engine` (v1.8) を使って
+Muse が管理する `00_master/`・`03_db/latest/` と `damage_engine` を使って
 実戦コンボ検索 (`search_combos`) および任意レシピのダメージ・接続検算 (`evaluate_combo_route`) を提供する。
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ from sf6_engine.combo_constraints import (
 )
 from sf6_engine.combo_validator import build_followup_index, validate_combo_record
 from sf6_engine.damage_engine import (
+    ENGINE_VERSION,
     build_master_index,
     calculate_combo_damage,
     drive_cost_of,
@@ -345,39 +346,21 @@ def _combo_damage_for_query(
     ltypes = [l.get("link_type", "link") for l in (combo.get("links") or [])]
     pp = "after_perfect_parry" in (combo.get("preconditions") or [])
 
-    # CA 指定時は SA3 締めルートを CA バリアントで動的再計算
-    if prefer_ca:
-        calc = calculate_combo_damage(
-            combo["moves"],
-            master_json,
-            scaling_system,
-            ltypes,
-            move_overrides=combo.get("move_overrides"),
-            hit_state=hit_state,
-            after_perfect_parry=pp,
-            prefer_ca=True,
-            medal_level=used_medal,
-            master_index=master_index,
-        )
-        if calc is not None:
-            return calc["total"], used_medal
-
-    if hit_state in ("counter_hit", "punish_counter"):
-        calc = calculate_combo_damage(
-            combo["moves"],
-            master_json,
-            scaling_system,
-            ltypes,
-            move_overrides=combo.get("move_overrides"),
-            hit_state=hit_state,
-            after_perfect_parry=pp,
-            prefer_ca=False,
-            medal_level=used_medal,
-            master_index=master_index,
-        )
-        if calc and calc["per_move"]:
-            return int(base_dmg) + calc["counter_bonus"], used_medal
-
+    # DB の保存値は旧規則 (v1.8) なので常に現行エンジンで計算し、計算できないときだけ保存値を使う
+    calc = calculate_combo_damage(
+        combo["moves"],
+        master_json,
+        scaling_system,
+        ltypes,
+        move_overrides=combo.get("move_overrides"),
+        hit_state=hit_state,
+        after_perfect_parry=pp,
+        prefer_ca=prefer_ca,
+        medal_level=used_medal,
+        master_index=master_index,
+    )
+    if calc is not None:
+        return calc["total"], used_medal
     return int(base_dmg), used_medal
 
 
@@ -614,7 +597,7 @@ def search_combos(
         )
 
     top = candidates[: max(1, top_k)]
-    engine_ver = (combos_bundle.get("meta") or {}).get("damage_engine", "v1.8")
+    engine_ver = ENGINE_VERSION
 
     # purpose == "max_damage" 時のみ、DB 未登録の高火力 verified リンク再構成ルートを別枠で探索
     tier2_max_candidates: list[dict[str, Any]] = []
@@ -919,7 +902,7 @@ def evaluate_combo_route(
     ]
     if cost:
         lines.append(f"消費リソース: D{cost['drive_cost']:g} / SA{cost['super_cost']}")
-    lines.append("■ 各段内訳（エンジン v1.8）:")
+    lines.append(f"■ 各段内訳（エンジン {ENGINE_VERSION}）:")
     for idx, pm in enumerate(calc["per_move"], 1):
         rate = f"{pm['effective_rate_pct']:g}%" if pm["effective_rate_pct"] is not None else "0hit"
         lines.append(f"  {idx}. {pm['notation']}: {pm['scaled_damage']} ({rate})")
