@@ -199,6 +199,8 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
             cb = store.get_combos_bundle(slug)
             if not master or not cb:
                 continue
+            # 保存値は当たり方の補正 (data/corrections) より前の計算なので、補正を外して補正率だけを照合する
+            master = {**master, "corrections": {}}
             midx = build_master_index(master)
             for c in cb.get("combos") or []:
                 stored = extract_stored_damage(c)
@@ -363,7 +365,7 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
         res = search_combos("サガット", starter="2MP", purpose="oki", top_k=3)
         self.assertTrue(res["found"])
         self.assertIsNotNone(res["combos"][0]["oki"])
-        self.assertIn("締め後KD+", res["summary"])
+        self.assertIn("締め後: ダウン", res["summary"])
 
     def test_lethal_clarification_option_b_and_multiturn_followup(self) -> None:
         prev_secret = os.environ.get("SF6_KNOWLEDGE_SUBJECT_SECRET")

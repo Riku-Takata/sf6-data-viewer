@@ -1,0 +1,56 @@
+{
+  "_readme": "サガットの補正データ。根拠は技マスターの注記と、独立に記録された報告ダメージ (damage_reported)。ミラーのファイルは書き換えず、読み込み時に重ねる。",
+  "hit_context": [
+    {"move": "236HK", "prev": ["4HP"], "hit_values": [1300], "reason": "4HP で浮いた相手への 236HK はスイートスポットの単発 1300 になる"},
+    {"move": "5HK", "next": ["214HK"], "hits_connected": [1], "reason": "214HK へは 5HK の 1 段目からキャンセルする"},
+    {"move": "4HP", "prev": ["214K~6HK"], "not_after_drive_rush": true, "hits_connected": [2], "reason": "214K~6HK で浮いた相手には 4HP の 2 段目だけが当たる"}
+  ],
+  "reported_damage": {
+    "optional_final_supers": ["236236K"],
+    "previous_values": {
+      "2MP": {"starter_scaling_pct": null},
+      "2MP~HP": {"hit_values": [600]},
+      "2MP~HK": {"hit_values": [1000]}
+    }
+  },
+  "combos": {
+    "sagat-0003": {"moves": ["5LP", "5LP", "214LK", "214K~6MK"], "damage_reported": 1370, "note": "報告値は ~6LK 締め (sagat-0002) のもの"},
+    "sagat-0013": {"moves": ["5LP", "2MP", "623HP"], "damage_reported": 1820, "note": "報告値は 236HK 締め (sagat-0012) のもの"},
+    "sagat-0127": {"moves": ["5MP", "4HP", "236MP", "2MP", "2MP~HP", "236MK"], "damage_reported": 3412, "note": "報告値は 623HP 締め (sagat-0126) のもの"},
+    "sagat-0033": {"moves": ["5MP", "4HP", "236MP", "2MP~HP", "623HP"], "damage_reported": 3412, "reject": "2MP が抜けた取り込み。正しい並びは sagat-0126"},
+    "sagat-0034": {"moves": ["5MP", "4HP", "236MP", "2MP~HP", "236MK"], "damage_reported": 3412, "reject": "2MP が抜けた取り込み。正しい並びは sagat-0127"}
+  },
+  "links": {
+    "_readme": "counter: normal / counter_hit / punish_counter。air_only は浮いた相手にだけつながる組。seen は対戦映像 100 試合での回数、eye はそのうち目視で確かめた回数。強弱は推定。",
+    "launches_when_cancelled": ["4HP"],
+    "video": [
+      {"from": "4HP", "to": "214HK", "type": "cancel", "counter": "normal", "seen": 42, "eye": 11},
+      {"from": "2HP", "to": "4HP", "type": "drive_rush_cancel", "counter": "normal", "seen": 15, "eye": 4},
+      {"from": "2HP", "to": "2MK", "type": "drive_rush_cancel", "counter": "normal", "seen": 2, "eye": 1},
+      {"from": "2HP", "to": "2MP", "type": "drive_rush_cancel", "counter": "normal", "seen": 1, "eye": 1},
+      {"from": "214K~6HK", "to": "236HK", "type": "link", "counter": "normal", "air_only": true, "seen": 13, "eye": 3},
+      {"from": "2MP~HP", "to": "236HK", "type": "cancel", "counter": "normal", "seen": 6, "eye": 2},
+      {"from": "2MP~HP", "to": "236MPHP", "type": "cancel", "counter": "normal", "seen": 2, "eye": 2},
+      {"from": "6LK", "to": "2MP", "type": "link", "counter": "punish_counter", "seen": 5, "eye": 3},
+      {"from": "6LK", "to": "2LP", "type": "link", "counter": "counter_hit", "seen": 5, "eye": 0, "note": "sagat-0010 の注記に「5LP と 2LP は入れ替え可」とある"},
+      {"from": "2LP", "to": "2MK", "type": "link", "counter": "punish_counter", "seen": 3, "eye": 3},
+      {"from": "2MK", "to": "2MP", "type": "link", "counter": "counter_hit", "seen": 2, "eye": 1},
+      {"from": "2MK", "to": "2MK", "type": "link", "counter": "punish_counter", "seen": 2, "eye": 1},
+      {"from": "j.MK", "to": "2MP", "type": "link", "counter": "normal", "seen": 3, "eye": 1},
+      {"from": "j.MK", "to": "5MK", "type": "link", "counter": "normal", "seen": 1, "eye": 1, "note": "低めに当てたとき"},
+      {"from": "j.LK", "to": "5MP", "type": "link", "counter": "normal", "seen": 2, "eye": 1, "note": "低めに当てたとき"},
+      {"from": "j.HP", "to": "2MP", "type": "link", "counter": "normal", "seen": 1, "eye": 1},
+      {"from": "5HP", "to": "5HP~HK", "type": "chain", "counter": "normal", "seen": 2, "eye": 2}
+    ]
+  },
+  "aftermath": {
+    "fixed_advantage": ["236236K"],
+    "juggle_advantage": {"236LK": [36, 46], "236MK": [39, 49], "236HK": [37, 47]},
+    "tails": [
+      {"moves": ["214K~6HK", "5HK", "623HP"], "advantage": [30, 30], "exact": true, "note": "攻略データの注記 (+30)"},
+      {"moves": ["5MP", "5MP", "5LP", "623MP"], "advantage": [28, 29], "note": "立ち相手には 623MP が持続で当たる"},
+      {"moves": ["2MK", "5MP", "5LP", "623MP"], "advantage": [28, 29], "note": "立ち相手には 623MP が持続で当たる"},
+      {"moves": ["2MP", "5MP", "2LP", "623MP"], "advantage": [28, 29], "note": "立ち相手には 623MP が持続で当たる"}
+    ]
+  }
+}

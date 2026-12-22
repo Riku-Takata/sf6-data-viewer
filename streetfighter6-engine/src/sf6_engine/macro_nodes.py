@@ -491,6 +491,8 @@ def synthesize_macro_routes(
             cond = (e.get("conditions") or {}).get("hit_type", "normal")
             if not hit_compatible(cond, eff_hit):
                 continue
+            if e.get("air_only") and not airborne:
+                continue
 
             # 1. マクロ入口に到達できるなら即座にマクロ合成を試行
             if to_mv in macros_by_entry:
