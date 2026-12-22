@@ -1,4 +1,4 @@
-"""SF6 コンボダメージ計算エンジン (v1.9: sf6-combo-miner v1.8 の始動補正を修正)。
+"""SF6 コンボダメージ計算エンジン (v1.10: sf6-combo-miner v1.8 の始動補正を修正)。
 
 典拠:
   - SuperCombo Wiki `Street Fighter 6/Game_Data#Damage_Scaling`
@@ -12,6 +12,10 @@ v1.9 (2026-12-22) の変更:
   - ジャンプ弱始動には弱始動の補正を掛けない。
   根拠: `damage_calc` とは別に記録された報告値 `damage_reported` と、対戦映像の実測ダメージ。
 
+v1.10 (2026-12-22) の変更:
+  - 命中したドライブインパクト始動にも始動補正 20% を掛ける。
+  - ガードさせたインパクト (壁やられ) は 0 ダメージで、次の技を始動として全体を 0.8 倍する (`di_blocked`)。
+
 DB の `damage_calc` / `damage_calc_v1_8` は旧規則の値なので、始動補正を持つコンボでは一致しない。
 """
 from __future__ import annotations
@@ -20,7 +24,14 @@ import math
 import re
 from typing import Any
 
-ENGINE_VERSION = "v1.9"
+ENGINE_VERSION = "v1.10"
+
+DRIVE_IMPACT = "HPHK"
+# ガードさせたインパクトの壁やられから始まるコンボ全体に掛かる倍率 (Game_Data: 20% Multiplier (Block))
+_BLOCKED_DI_MULTIPLIER = 0.8
+# マスターに手動で入った誤った較正値の目印 (リュウ 6HP の Combo (2 hits))。
+# インパクトの始動補正とパニカン +20% を見落として 3175 に合わせた値で、正しい規則では 1 段で一致する
+_REJECTED_EXTRA_HITS_NOTE = "measured exception; not in Game_Data Ryu list"
 
 _DEFAULT_GENERAL_RATES = [100, 100, 80, 70, 60, 50, 40, 30, 20, 10]
 _DEFAULT_LIGHT_RATES = [100, 80, 70, 60, 50, 40, 30, 20, 10, 10]
@@ -284,6 +295,15 @@ def _table_rate(rates: list[int], idx: int) -> int:
     return rates[-1]
 
 
+def combo_extra_hits_of(row: dict[str, Any] | None) -> int:
+    """コンボに組み込んだときに進む補正段数 (通常 1)。"""
+    m_sc = (row or {}).get("scaling") or {}
+    if _REJECTED_EXTRA_HITS_NOTE in str(m_sc.get("dmg_scaling_raw") or ""):
+        return 1
+    extra = m_sc.get("combo_extra_hits")
+    return int(extra) if extra is not None else 1
+
+
 def _starter_scaled_rate(general_pct: int, starter_pct: int, idx: int) -> int:
     """始動補正 x% の技から始めたコンボの補正率 (idx は 0 始まりの補正段数)。
 
@@ -304,9 +324,11 @@ def calculate_combo_damage(
     prefer_ca: bool = False,
     medal_level: int | None = None,
     raw_dr_starter: bool = False,
+    di_blocked: bool = False,
     master_index: tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]] | None = None,
+    _rate_multiplier: float = 1.0,
 ) -> dict[str, Any] | None:
-    """コンボの総ダメージおよび各技の補正・ダメージ内訳を v1.9 規則で算出する。"""
+    """コンボの総ダメージおよび各技の補正・ダメージ内訳を現行規則で算出する。"""
     if not moves:
         return None
 
@@ -323,6 +345,13 @@ def calculate_combo_damage(
         in_links = ["starter"] + list(link_types[: len(moves) - 1])
         while len(in_links) < len(moves):
             in_links.append("link")
+
+    if di_blocked and moves[0] == DRIVE_IMPACT and len(moves) > 1:
+        return _blocked_di_damage(
+            moves, master_json, scaling_system, in_links, move_overrides,
+            after_perfect_parry=after_perfect_parry, prefer_ca=prefer_ca,
+            medal_level=medal_level, master_index=(variants, primary),
+        )
 
     table_rows = scaling_system.get("hit_count_scaling") or []
     general_rates = [int(r["general_pct"]) for r in table_rows] or _DEFAULT_GENERAL_RATES
@@ -349,7 +378,6 @@ def calculate_combo_damage(
     starter_pct: int | None = None  # コンボ全体に効く始動補正
     pending_starter_pct: int | None = None  # 0 ヒット始動 (構え・設置) の直後 1 ヒットだけに掛ける分
     extra_penalty_pct = 0
-    di_starter = moves[0] == "HPHK"
 
     per_move: list[dict[str, Any]] = []
     prev_row: dict[str, Any] | None = None
@@ -388,7 +416,7 @@ def calculate_combo_damage(
         if len(hits) == 0:
             if pos == 0:
                 sp = m_sc.get("starter_scaling_pct")
-                if sp is not None and not di_starter:
+                if sp is not None:
                     pending_starter_pct = int(sp)
             else:
                 pending_starter_pct = None
@@ -416,11 +444,12 @@ def calculate_combo_damage(
             eff_pct = float(math.floor(eff_pct * 0.85))
         if pos > 0 and extra_penalty_pct > 0:
             eff_pct = max(0.0, eff_pct - extra_penalty_pct)
-        if pos > 0 and pending_starter_pct is not None and not di_starter:
+        if pos > 0 and pending_starter_pct is not None:
             eff_pct = eff_pct * (100 - pending_starter_pct) / 100.0
             pending_starter_pct = None
         if after_perfect_parry:
             eff_pct = eff_pct * pp_mult
+        eff_pct = eff_pct * _rate_multiplier
 
         is_super = (row.get("category") or "").lower() == "super"
         sa_lv = sa_cost_of(row) if is_super else 0
@@ -438,7 +467,7 @@ def calculate_combo_damage(
         if min_pct is None and is_super and sa_lv in (1, 2, 3):
             min_pct = sa_mins.get("SA3_CA" if sa_lv == 3 else f"SA{sa_lv}")
         if min_pct is not None:
-            floor_min = float(min_pct) * (pp_mult if after_perfect_parry else 1.0)
+            floor_min = float(min_pct) * (pp_mult if after_perfect_parry else 1.0) * _rate_multiplier
             if eff_pct < floor_min:
                 eff_pct = floor_min
 
@@ -448,16 +477,14 @@ def calculate_combo_damage(
         idx_before = scale_idx
         if pos == 0:
             sp = m_sc.get("starter_scaling_pct")
-            if not di_starter:
-                use_light_table = notation in _LIGHT_STARTERS
-                if sp is not None:
-                    starter_pct = int(sp)
+            use_light_table = notation in _LIGHT_STARTERS
+            if sp is not None:
+                starter_pct = int(sp)
             if raw_dr_starter:
                 dr_active = True
 
         # 追加補正は「コンボに組み込んだとき」だけ。始動技には掛からない
-        extra_hits = m_sc.get("combo_extra_hits") if pos > 0 else None
-        inc = int(extra_hits) if extra_hits is not None else 1
+        inc = combo_extra_hits_of(row) if pos > 0 else 1
         scale_idx += inc
 
         if pos > 0 and m_sc.get("combo_extra_pct") is not None:
@@ -489,6 +516,32 @@ def calculate_combo_damage(
         "prefer_ca": prefer_ca,
         "per_move": per_move,
     }
+
+
+def _blocked_di_damage(
+    moves: list[str],
+    master_json: dict[str, Any],
+    scaling_system: dict[str, Any],
+    in_links: list[str],
+    move_overrides: dict[str, Any] | None,
+    **kwargs: Any,
+) -> dict[str, Any] | None:
+    """ガードさせたインパクトの壁やられから始まるコンボ。次の技が始動になる。"""
+    shifted = {str(int(k) - 1): v for k, v in (move_overrides or {}).items() if int(k) > 0}
+    res = calculate_combo_damage(
+        moves[1:], master_json, scaling_system, in_links[2:] or None,
+        move_overrides=shifted, _rate_multiplier=_BLOCKED_DI_MULTIPLIER, **kwargs,
+    )
+    if res is None:
+        return None
+    row = kwargs["master_index"][1].get(DRIVE_IMPACT) or {}
+    res["per_move"][0]["link_in"] = in_links[1]
+    res["per_move"].insert(0, {
+        "notation": DRIVE_IMPACT, "name_en": row.get("name_en"), "name_ja": row.get("name_ja"),
+        "link_in": "starter", "hits": [], "effective_rate_pct": None, "scaled_damage": 0,
+        "scale_idx_before": 0, "scale_idx_after": 0,
+    })
+    return res
 
 
 def extract_stored_damage(combo: dict[str, Any]) -> int | None:

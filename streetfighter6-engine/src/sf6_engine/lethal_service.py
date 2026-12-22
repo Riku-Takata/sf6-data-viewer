@@ -47,6 +47,7 @@ from sf6_engine.damage_engine import (
     ENGINE_VERSION,
     build_master_index,
     calculate_combo_damage,
+    combo_extra_hits_of,
     drive_cost_of,
     parse_hit_list,
     resolve_move_row,
@@ -573,7 +574,7 @@ def _tier2_search(
             if is_special_or_di(e["to"], row):
                 nsu[e["to"]] = nsu.get(e["to"], 0) + 1
             next_install = install_active or is_projectile_or_install_super(miner_slug, e["to"], row)
-            step_inc = int(((row.get("scaling") or {}).get("combo_extra_hits")) or 1)
+            step_inc = combo_extra_hits_of(row)
             dfs(
                 nm, nlt, drive_used + d, next_rem_d, super_used + s, supers_used + ns,
                 idx + step_inc, ntotal, state[0], state[1], nsu, next_install,

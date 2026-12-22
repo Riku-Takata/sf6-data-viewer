@@ -20,6 +20,7 @@ from sf6_engine.combo_constraints import (
 )
 from sf6_engine.combo_validator import build_followup_index, validate_combo_record
 from sf6_engine.damage_engine import (
+    DRIVE_IMPACT,
     ENGINE_VERSION,
     build_master_index,
     calculate_combo_damage,
@@ -347,18 +348,33 @@ def _combo_damage_for_query(
     pp = "after_perfect_parry" in (combo.get("preconditions") or [])
 
     # DB の保存値は旧規則 (v1.8) なので常に現行エンジンで計算し、計算できないときだけ保存値を使う
-    calc = calculate_combo_damage(
-        combo["moves"],
-        master_json,
-        scaling_system,
-        ltypes,
-        move_overrides=combo.get("move_overrides"),
-        hit_state=hit_state,
-        after_perfect_parry=pp,
-        prefer_ca=prefer_ca,
-        medal_level=used_medal,
-        master_index=master_index,
-    )
+    def calculate(*, di_blocked: bool, ca: bool = prefer_ca) -> dict[str, Any] | None:
+        return calculate_combo_damage(
+            combo["moves"],
+            master_json,
+            scaling_system,
+            ltypes,
+            move_overrides=combo.get("move_overrides"),
+            hit_state=hit_state,
+            after_perfect_parry=pp,
+            prefer_ca=ca,
+            medal_level=used_medal,
+            di_blocked=di_blocked,
+            master_index=master_index,
+        )
+
+    # 通常始動のインパクトは、命中とガード後の壁やられが記録上区別されていない。
+    # 報告ダメージがあれば近い方、無ければ壁やられの記録がある行だけをガードとみなす
+    di_blocked = False
+    if combo["moves"][0] == DRIVE_IMPACT and hit_state == "normal":
+        reported = combo.get("damage_reported")
+        on_hit, on_block = (calculate(di_blocked=b, ca=False) for b in (False, True))
+        if reported and on_hit and on_block:
+            di_blocked = abs(on_block["total"] - reported) < abs(on_hit["total"] - reported)
+        else:
+            di_blocked = "wall_splat" in (combo.get("preconditions") or [])
+
+    calc = calculate(di_blocked=di_blocked)
     if calc is not None:
         return calc["total"], used_medal
     return int(base_dmg), used_medal
