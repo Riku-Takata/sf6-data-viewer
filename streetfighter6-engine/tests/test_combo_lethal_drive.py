@@ -17,7 +17,11 @@ from sf6_engine.combo_intent import (  # noqa: E402
     deterministic_evaluate_combo_intent,
     deterministic_lethal_intent,
 )
-from sf6_engine.combo_service import evaluate_combo_route, search_combos  # noqa: E402
+from sf6_engine.combo_service import (  # noqa: E402
+    _combo_damage_for_query,
+    evaluate_combo_route,
+    search_combos,
+)
 from sf6_engine.damage_engine import (  # noqa: E402
     build_master_index,
     calculate_combo_damage,
@@ -134,6 +138,7 @@ class StarterScalingRuleTest(unittest.TestCase):
             ("TWO", {"starter_scaling_pct": 20, "combo_extra_hits": 2}),
             ("N", {}),
             ("j.LK", {}),
+            ("HPHK", {"starter_scaling_pct": 20}),
         )
     ]}
 
@@ -159,6 +164,19 @@ class StarterScalingRuleTest(unittest.TestCase):
 
     def test_jump_light_opener_uses_the_general_table(self) -> None:
         self.assertEqual(self.rates(["j.LK", "N", "N"]), [100, 100, 80])
+
+    def test_drive_impact_on_hit_has_starter_scaling(self) -> None:
+        self.assertEqual(self.rates(["HPHK", "N", "N"]), [100, 80, 70])
+
+    def test_blocked_drive_impact_starts_from_the_next_hit_at_80_percent(self) -> None:
+        res = calculate_combo_damage(["HPHK", "N", "S15", "N"], self.MASTER, {}, di_blocked=True)
+        self.assertEqual([m["effective_rate_pct"] for m in res["per_move"]], [None, 80, 80, 64])
+        self.assertEqual(res["total"], 2240)
+        self.assertEqual(len(res["per_move"]), 4)
+        res = calculate_combo_damage(
+            ["HPHK", "N", "N"], self.MASTER, {}, di_blocked=True, move_overrides={"2": {"hit_values": [500]}}
+        )
+        self.assertEqual(res["total"], 1200)
 
     def test_rate_never_drops_below_ten_percent(self) -> None:
         self.assertEqual(self.rates(["6LK"] + ["N"] * 12)[-1], 10)
@@ -251,7 +269,7 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
             "jp": ["jp-0060"],  # 始動直後にキャンセルラッシュ
             "ingrid": ["Ingrid-0093"],  # Combo (2 hits) 付きの技で始動
             "lily": ["Lily-0116", "Lily-0126"],
-            "sagat": ["sagat-0010", "sagat-0064", "sagat-0070"],
+            "sagat": ["sagat-0010", "sagat-0064", "sagat-0070", "sagat-0086"],
         }
         for slug, ids in cases.items():
             master = store.get_master(slug)
@@ -267,8 +285,34 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
                     )
                     self.assertAlmostEqual(res["total"], c["damage_reported"], delta=1)
 
+    def test_drive_impact_opener_matches_reported_damage(self) -> None:
+        """通常始動のインパクトは、命中とガード (壁やられ) を報告値から選び分ける。"""
+        store = get_store()
+        sc = store.get_scaling_system()
+        cases = {
+            "cammy": ["cammy-0052"], "ken": ["ken-0147", "ken-0149", "ken-0151"],  # 命中
+            "blanka": ["blanka-0050"], "ehonda": ["ehonda-0089"],  # ガード
+            "sagat": ["sagat-0094", "sagat-0095", "sagat-0141"],
+        }
+        for slug, ids in cases.items():
+            master = store.get_master(slug)
+            by_id = {c["combo_id"]: c for c in store.get_combos_bundle(slug)["combos"]}
+            for cid in ids:
+                c = by_id.get(cid)
+                if c is None:
+                    self.skipTest(f"{cid} is not in this mirror version")
+                with self.subTest(cid):
+                    dmg, _ = _combo_damage_for_query(
+                        c, master, sc, build_master_index(master),
+                        hit_state="normal", prefer_ca=False, medal_level=None,
+                    )
+                    self.assertAlmostEqual(dmg, c["damage_reported"], delta=1)
+
     def test_ryu_di_and_parry_calibration_points(self) -> None:
-        r_di = evaluate_combo_route("リュウ", ["HPHK", "6HP", "2MP", "236KK", "6HK", "214LK"])
+        # トレモ実測 3175 はパニカンのインパクト始動 (初段 +20% を含む)
+        r_di = evaluate_combo_route(
+            "リュウ", ["HPHK", "6HP", "2MP", "236KK", "6HK", "214LK"], hit_state="punish_counter"
+        )
         self.assertTrue(r_di["found"])
         self.assertEqual(r_di["damage"], 3175)
 
