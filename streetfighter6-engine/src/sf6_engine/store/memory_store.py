@@ -27,6 +27,9 @@ from sf6_engine.store.drive_sync import DEFAULT_CACHE_DIR
 
 logger = logging.getLogger(__name__)
 
+# ミラーに重ねるキャラ別の補正データ (リポジトリ側で管理)
+_CORRECTIONS_DIR = Path(__file__).resolve().parents[1] / "data" / "corrections"
+
 
 class ReadOnlyStoreError(RuntimeError):
     """Read-Only 方針のストアに対する書き込み操作を拒否する例外。"""
@@ -555,6 +558,9 @@ class SF6DataStore:
                 slug = p.name.removesuffix("_moves.json").lower()
                 data = self._read_json(p, None)
                 if isinstance(data, dict):
+                    corrections = self._read_json(_CORRECTIONS_DIR / f"{slug}.json", None)
+                    if isinstance(corrections, dict):
+                        data["corrections"] = corrections
                     new_masters[slug] = data
 
         scaling = self._read_json(master_dir / "scaling_system.json", {})
@@ -588,10 +594,16 @@ class SF6DataStore:
 
         # combo_service がこのモジュールを読み込むため、循環 import を避けてここで読む
         from sf6_engine.combo_recheck import recheck_damage_flags
+        from sf6_engine.link_corrections import add_confirmed_links
 
         restored = sum(
             recheck_damage_flags(bundle.get("combos") or [], new_masters[slug], scaling)
             for slug, bundle in new_combos.items()
+            if slug in new_masters
+        )
+        links_added = sum(
+            add_confirmed_links(bundle, new_combos.get(slug) or {}, new_masters[slug])
+            for slug, bundle in new_links.items()
             if slug in new_masters
         )
 
@@ -689,6 +701,7 @@ class SF6DataStore:
             "link_files": len(new_links),
             "total_combos": sum(len(d.get("combos") or []) for d in new_combos.values()),
             "damage_flags_cleared": restored,
+            "links_added": links_added,
             "capcom_moves": len(new_tables["move_latest"]),
             "sc_moves": len(sc_moves),
             "doc_chunks": len(doc_chunks),

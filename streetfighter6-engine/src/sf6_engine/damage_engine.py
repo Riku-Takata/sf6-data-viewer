@@ -1,4 +1,4 @@
-"""SF6 コンボダメージ計算エンジン (v1.10: sf6-combo-miner v1.8 の始動補正を修正)。
+"""SF6 コンボダメージ計算エンジン (v1.11: sf6-combo-miner v1.8 の始動補正を修正)。
 
 典拠:
   - SuperCombo Wiki `Street Fighter 6/Game_Data#Damage_Scaling`
@@ -16,6 +16,9 @@ v1.10 (2026-12-22) の変更:
   - 命中したドライブインパクト始動にも始動補正 20% を掛ける。
   - ガードさせたインパクト (壁やられ) は 0 ダメージで、次の技を始動として全体を 0.8 倍する (`di_blocked`)。
 
+v1.11 (2026-12-22) の変更:
+  - 前後の技で決まる当たり方を、キャラ別の補正データ (`data/corrections`) から反映する。現在はサガットのみ。
+
 DB の `damage_calc` / `damage_calc_v1_8` は旧規則の値なので、始動補正を持つコンボでは一致しない。
 """
 from __future__ import annotations
@@ -24,7 +27,7 @@ import math
 import re
 from typing import Any
 
-ENGINE_VERSION = "v1.10"
+ENGINE_VERSION = "v1.11"
 
 DRIVE_IMPACT = "HPHK"
 # ガードさせたインパクトの壁やられから始まるコンボ全体に掛かる倍率 (Game_Data: 20% Multiplier (Block))
@@ -304,6 +307,23 @@ def combo_extra_hits_of(row: dict[str, Any] | None) -> int:
     return int(extra) if extra is not None else 1
 
 
+def _context_override(
+    rules: list[dict[str, Any]], moves: list[str], in_links: list[str], pos: int
+) -> dict[str, Any]:
+    """前後の技で決まる当たり方 (キャラ別補正データの `hit_context`)。"""
+    for rule in rules:
+        if rule["move"] != moves[pos]:
+            continue
+        if "prev" in rule and (pos == 0 or moves[pos - 1] not in rule["prev"]):
+            continue
+        if "next" in rule and (pos + 1 >= len(moves) or moves[pos + 1] not in rule["next"]):
+            continue
+        if rule.get("not_after_drive_rush") and in_links[pos] in ("drive_rush_cancel", "raw_drive_rush"):
+            continue
+        return {k: rule[k] for k in ("hit_values", "hits_connected") if k in rule}
+    return {}
+
+
 def _starter_scaled_rate(general_pct: int, starter_pct: int, idx: int) -> int:
     """始動補正 x% の技から始めたコンボの補正率 (idx は 0 始まりの補正段数)。
 
@@ -379,6 +399,8 @@ def calculate_combo_damage(
     pending_starter_pct: int | None = None  # 0 ヒット始動 (構え・設置) の直後 1 ヒットだけに掛ける分
     extra_penalty_pct = 0
 
+    hit_context = (master_json.get("corrections") or {}).get("hit_context") or []
+
     per_move: list[dict[str, Any]] = []
     prev_row: dict[str, Any] | None = None
     total = 0
@@ -400,6 +422,9 @@ def calculate_combo_damage(
             tbl = row["hit_values_by_medal_level"]
             if str(medal_level) in tbl:
                 ov["hit_values"] = tbl[str(medal_level)]
+
+        if hit_context and "hit_values" not in ov and "hits_connected" not in ov:
+            ov.update(_context_override(hit_context, moves, in_links, pos))
 
         hits = _get_hit_values(row, ov if ov else None)
         if hits is None:

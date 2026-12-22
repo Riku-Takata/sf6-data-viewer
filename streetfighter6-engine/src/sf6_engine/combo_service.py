@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sf6_engine.combo_aftermath import combo_aftermath, format_aftermath
 from sf6_engine.combo_constraints import (
     POSITION_LABELS_JA,
     clean_execution_note,
@@ -52,7 +53,6 @@ HIT_ALIASES: dict[str, str] = {
     "pc": "punish_counter",
 }
 
-_KD_NUM_RE = re.compile(r"(?:H?KD)\s*\+?(\d+)", re.IGNORECASE)
 _MEDAL_PRE_RE = re.compile(r"medal_lv(\d)")
 
 # 日本語通常技略称 → テンキー表記
@@ -289,31 +289,6 @@ def format_route_readable(
     return " > ".join(parts)
 
 
-def finisher_oki_summary(
-    last_move: str,
-    master_json: dict[str, Any],
-    variants: dict[str, list[dict[str, Any]]],
-    primary: dict[str, dict[str, Any]],
-) -> dict[str, Any] | None:
-    """締め技のヒット時 KD 有利と前ステップF (character_data.fwdDashSpd) から起き攻め情報を算出する。"""
-    row = resolve_move_row(last_move, variants, primary)
-    if not row:
-        return None
-    hit_adv = str((row.get("frame") or {}).get("hit_adv") or "")
-    m = _KD_NUM_RE.search(hit_adv)
-    if not m:
-        return None
-    kd_adv = int(m.group(1))
-    dash_f = (master_json.get("character_data") or {}).get("fwdDashSpd")
-    after_dash = (kd_adv - int(dash_f)) if isinstance(dash_f, (int, float)) else None
-    return {
-        "finisher": last_move,
-        "kd_adv": kd_adv,
-        "fwd_dash_f": int(dash_f) if isinstance(dash_f, (int, float)) else None,
-        "after_fwd_dash_adv": after_dash,
-    }
-
-
 def _combo_damage_for_query(
     combo: dict[str, Any],
     master_json: dict[str, Any],
@@ -515,7 +490,7 @@ def search_combos(
         if dmg is None:
             continue
 
-        oki = finisher_oki_summary(moves[-1], master_json, variants, primary)
+        oki = combo_aftermath(moves, ltypes, master_json, master_index, hit_state=hit_norm)
         carry = estimate_combo_carry(
             moves,
             ltypes,
@@ -566,8 +541,8 @@ def search_combos(
         candidates.sort(
             key=lambda r: (
                 0 if r["validation_status"] == "verified" else 1,
-                0 if (r["oki"] and (r["oki"].get("after_fwd_dash_adv") or 0) >= 0) else 1,
-                -(r["oki"]["kd_adv"] if r["oki"] else -999),
+                0 if (r["oki"] and (r["oki"]["after_fwd_dash_adv"] or 0) >= 0) else 1,
+                -(r["oki"]["kd_adv"] if r["oki"] and r["oki"]["kd_adv"] is not None else -999),
                 -r["damage"],
             )
         )
@@ -738,11 +713,7 @@ def search_combos(
             ss_tag = "[位置入替]" if r["side_switch"] else ""
             diff_tag = f"[{r['_difficulty_badge']}]" if r.get("_difficulty_badge") else ""
             bo = " ※要BO" if r["requires_burnout"] else ""
-            oki_str = ""
-            if r["oki"]:
-                kd = r["oki"]["kd_adv"]
-                ad = r["oki"]["after_fwd_dash_adv"]
-                oki_str = f" / 締め後KD+{kd}F" + (f"(前ステ{ad:+d}F)" if ad is not None else "")
+            oki_str = f" / {format_aftermath(r['oki'])}" if r["oki"] else ""
             carry_str = (
                 f" / {r['_carry_badge']}"
                 if (purpose in ("carry", "side_switch") or r["side_switch"] or r["carry"]["reaches_corner"])
@@ -919,6 +890,8 @@ def evaluate_combo_route(
     ]
     if cost:
         lines.append(f"消費リソース: D{cost['drive_cost']:g} / SA{cost['super_cost']}")
+    oki = combo_aftermath(cleaned_moves, use_links, master_json, master_index, hit_state=hit_norm)
+    lines.append(format_aftermath(oki))
     lines.append(f"■ 各段内訳（エンジン {ENGINE_VERSION}）:")
     for idx, pm in enumerate(calc["per_move"], 1):
         rate = f"{pm['effective_rate_pct']:g}%" if pm["effective_rate_pct"] is not None else "0hit"
@@ -942,6 +915,7 @@ def evaluate_combo_route(
         "counter_bonus": calc["counter_bonus"],
         "cost": cost,
         "per_move": calc["per_move"],
+        "oki": oki,
         "step_verifications": step_verifications,
         "summary": "\n".join(lines),
     }

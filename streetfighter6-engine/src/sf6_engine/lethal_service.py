@@ -275,6 +275,9 @@ def _tier2_search(
     links = links_bundle.get("links") or []
     edges: dict[str, list[dict[str, Any]]] = defaultdict(list)
     verified_self_loops: set[str] = set()
+    launches_when_cancelled = set(
+        ((master_json.get("corrections") or {}).get("links") or {}).get("launches_when_cancelled") or []
+    )
     _kd_re = re.compile(r"\b(?:H?KD|Launch|Crumple|Stagger|Spin)\b", re.IGNORECASE)
     _num_re = re.compile(r"([+-]?\d+)")
     _startup_re = re.compile(r"(\d+)(?:\s*\(\s*(\d+)\s*\))?")
@@ -320,7 +323,12 @@ def _tier2_search(
     starters = (
         [starter]
         if starter
-        else sorted({lk["from"] for lk in links if lk.get("confidence") == "verified"})
+        else sorted({
+            lk["from"] for lk in links
+            if lk.get("confidence") == "verified"
+            # 派生技だけを単独で始動にはできない
+            and not (launches_when_cancelled and "~" in lk["from"])
+        })
     )
 
     hit_count: dict[str, int] = {}
@@ -574,6 +582,19 @@ def _tier2_search(
                 continue
             if e.get("ground_only") and (pre_airborne or post_last[0]):
                 continue
+            if e.get("air_only") and not (pre_airborne or post_last[0]):
+                continue
+            # 状態機械は多段通常技のキャンセルを地上維持とみなすが、実際には浮く技がある
+            # (サガット 4HP)。浮いた相手に、空中では当たらない通常技をつながない
+            if launches_when_cancelled and not (pre_airborne or post_last[0]):
+                launched = bool(launches_when_cancelled.intersection(moves[:-1]))
+                if (launched and lt in ("link", "drive_rush_cancel") and last_cat == "ground_normal"
+                        and (row.get("category") or "").lower() == "ground_normal"
+                        and max(juggle_profiles[to_mv].air_limit) < 1):
+                    continue
+                # 必殺技の後の生ラッシュが間に合うのは、相手が浮いているときだけ
+                if not launched and lt == "raw_drive_rush" and last_cat == "special":
+                    continue
             # A graph edge may come from a different setup. Use the current
             # route's hit advantage for an ordinary grounded link.
             if (lt == "link" and not last_stages and not pre_airborne and not post_last[0]
