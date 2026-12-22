@@ -308,6 +308,20 @@ class DriveMirrorComboLethalIntegrationTest(unittest.TestCase):
                     )
                     self.assertAlmostEqual(dmg, c["damage_reported"], delta=1)
 
+    def test_blocked_drive_impact_gets_no_counter_bonus(self) -> None:
+        store = get_store()
+        master = store.get_master("sagat")
+        by_id = {c["combo_id"]: c for c in store.get_combos_bundle("sagat")["combos"]}
+        if not {"sagat-0086", "sagat-0094"} <= by_id.keys():
+            self.skipTest("sagat combos are not in this mirror version")
+        # 同じ技順でも、壁やられ (ガード) の行は 2656、パニカン命中の行は 3560
+        for cid, expected in (("sagat-0094", 2656), ("sagat-0086", 3560)):
+            dmg, _ = _combo_damage_for_query(
+                by_id[cid], master, store.get_scaling_system(), build_master_index(master),
+                hit_state="punish_counter", prefer_ca=False, medal_level=None,
+            )
+            self.assertAlmostEqual(dmg, expected, delta=1)
+
     def test_ryu_di_and_parry_calibration_points(self) -> None:
         # トレモ実測 3175 はパニカンのインパクト始動 (初段 +20% を含む)
         r_di = evaluate_combo_route(

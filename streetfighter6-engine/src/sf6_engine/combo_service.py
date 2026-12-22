@@ -348,14 +348,14 @@ def _combo_damage_for_query(
     pp = "after_perfect_parry" in (combo.get("preconditions") or [])
 
     # DB の保存値は旧規則 (v1.8) なので常に現行エンジンで計算し、計算できないときだけ保存値を使う
-    def calculate(*, di_blocked: bool, ca: bool = prefer_ca) -> dict[str, Any] | None:
+    def calculate(*, di_blocked: bool, state: str = hit_state, ca: bool = prefer_ca) -> dict[str, Any] | None:
         return calculate_combo_damage(
             combo["moves"],
             master_json,
             scaling_system,
             ltypes,
             move_overrides=combo.get("move_overrides"),
-            hit_state=hit_state,
+            hit_state=state,
             after_perfect_parry=pp,
             prefer_ca=ca,
             medal_level=used_medal,
@@ -364,11 +364,12 @@ def _combo_damage_for_query(
         )
 
     # 通常始動のインパクトは、命中とガード後の壁やられが記録上区別されていない。
-    # 報告ダメージがあれば近い方、無ければ壁やられの記録がある行だけをガードとみなす
+    # 報告ダメージがあれば近い方、無ければ壁やられの記録がある行だけをガードとみなす。
+    # ガードはカウンターにならないので、検索条件がカウンター / パニカンでも判定は変えない
     di_blocked = False
-    if combo["moves"][0] == DRIVE_IMPACT and hit_state == "normal":
+    if combo["moves"][0] == DRIVE_IMPACT and (combo.get("starter_condition") or "normal") == "normal":
         reported = combo.get("damage_reported")
-        on_hit, on_block = (calculate(di_blocked=b, ca=False) for b in (False, True))
+        on_hit, on_block = (calculate(di_blocked=b, state="normal", ca=False) for b in (False, True))
         if reported and on_hit and on_block:
             di_blocked = abs(on_block["total"] - reported) < abs(on_hit["total"] - reported)
         else:
