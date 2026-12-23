@@ -62,6 +62,7 @@ from sf6_engine.juggle_model import (
     step_juggle_state,
 )
 from sf6_engine.macro_nodes import extract_macro_nodes, synthesize_macro_routes
+from sf6_engine.spacing_model import SpacingModel, spacing_caution, spacing_hint
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 _JUGGLE_INT_RE = re.compile(r"\[?(\d+)")
@@ -745,8 +746,19 @@ def _tier2_search(
                     "records": sorted(hit_evidence[key][stages]["records"]),
                 })
 
+    spacing = SpacingModel.from_master(master_json)
+    if spacing:
+        for r in ([best] if best["moves"] else []) + lethal_paths:
+            r["spacing"] = spacing.assess(r["moves"], r["link_types"])
+
+    # 間合いの上で届かない見込みのルートは、消さずに後ろへ回す
     lethal_paths.sort(
-        key=lambda r: (1 if r["requires_burnout"] else 0, -r["damage"], r["drive_cost"] + r["super_cost"])
+        key=lambda r: (
+            1 if spacing_caution(r) else 0,
+            1 if r["requires_burnout"] else 0,
+            -r["damage"],
+            r["drive_cost"] + r["super_cost"],
+        )
     )
     if search_stats is not None:
         search_stats.update(nodes=node_visits, budget_exhausted=timed_out)
@@ -1085,6 +1097,7 @@ def check_lethal(
                     t2_lethal.append(mr)
             t2_lethal.sort(
                 key=lambda r: (
+                    1 if spacing_caution(r) else 0,
                     0 if r.get("macro_source_combo_id") else 1,
                     1 if r.get("requires_burnout") else 0,
                     1 if r.get("opponent_caution") else 0,
@@ -1187,6 +1200,8 @@ def check_lethal(
             entry_lines.append(f"  実行注記: {r['execution_note']}")
         if r.get("opponent_caution"):
             entry_lines.append(f"  ⚠️ 相手条件注意: {r['opponent_caution']}")
+        if hint := spacing_hint(r):
+            entry_lines.append(f"  {hint}")
         return entry_lines
 
     shown_entries: list[dict[str, Any]] = []
@@ -1228,9 +1243,13 @@ def check_lethal(
     if t2_best.get("moves"):
         to_note = " ※時間上限到達" if t2_timed_out else ""
         lines.append(f"- verified再構成最大: {t2_best['damage']}（{t2_best['route']}）{to_note}")
+        if hint := spacing_hint(t2_best):
+            lines.append(f"  {hint}")
 
     if include_candidates and t3_best.get("moves"):
         lines.append(f"- [参考/candidate込み] 最大: {t3_best['damage']}（{t3_best['route']}）")
+        if hint := spacing_hint(t3_best):
+            lines.append(f"  {hint}")
 
     engine_ver = ENGINE_VERSION
     foot_notes = [f"計算基準: エンジン {engine_ver} / コンボ中ゲージ回収は未計上（保守側）"]

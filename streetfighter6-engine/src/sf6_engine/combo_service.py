@@ -31,6 +31,7 @@ from sf6_engine.damage_engine import (
     sa_cost_of,
 )
 from sf6_engine.spatial_carry import estimate_combo_carry
+from sf6_engine.spacing_model import SpacingModel, spacing_caution, spacing_hint
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 DRC_COST = 3.0
@@ -673,6 +674,7 @@ def search_combos(
                         pool.append(mr)
             pool.sort(
                 key=lambda r: (
+                    1 if spacing_caution(r) else 0,
                     -r["damage"],
                     1 if r.get("requires_burnout") else 0,
                     r["drive_cost"] + r["super_cost"],
@@ -740,6 +742,8 @@ def search_combos(
                     f"- [再構成] {r['route']}\n"
                     f"  ダメージ: **{r['damage']}** / 消費: D{r['drive_cost']:g}・SA{r['super_cost']}{bo}{mtag}"
                 )
+                if hint := spacing_hint(r):
+                    lines.append(f"  {hint}")
         if any(r["is_template_expansion"] for r in top):
             lines.append("※[テンプレ展開]は始動→2手目の接続のみフレーム計算由来です。")
         if purpose in ("carry", "side_switch") and any(r["carry"]["source"] != "structured_db" for r in top):
@@ -902,6 +906,10 @@ def evaluate_combo_route(
         lines.append(f"■ 接続確認注意: {', '.join(notes)}")
     else:
         lines.append("■ 接続確認: 全ステップ verified リンク一致")
+    spacing_model = SpacingModel.from_master(master_json)
+    spacing = spacing_model.assess(cleaned_moves, use_links) if spacing_model else None
+    if hint := spacing_hint({"spacing": spacing}):
+        lines.append(f"■ {hint}")
 
     return {
         "found": True,
@@ -917,5 +925,6 @@ def evaluate_combo_route(
         "per_move": calc["per_move"],
         "oki": oki,
         "step_verifications": step_verifications,
+        "spacing": spacing,
         "summary": "\n".join(lines),
     }

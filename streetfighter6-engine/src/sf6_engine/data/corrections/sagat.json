@@ -43,6 +43,38 @@
       {"from": "5HP", "to": "5HP~HK", "type": "chain", "counter": "normal", "seen": 2, "eye": 2}
     ]
   },
+  "spacing": {
+    "_readme": "間合いの判定 (spacing_model.py)。push はトレモ録画で測ったヒット時のノックバック、reach は公表リーチ、forward は当てるまでの前進。push の無い技は未計測。tested は 2026-12-23 にトレモで各 3 回 (密着・中央・立ち豪鬼・パニッシュカウンター・最速)。light_chain_factor は実測ではない仮の値。",
+    "touching": 0.38,
+    "tolerance": 0.05,
+    "light_chain_factor": 0.8,
+    "lights": ["5LP", "2LP", "2LK"],
+    "moves": {
+      "5LP": {"reach": 1.26, "forward": 0, "push": 0.443},
+      "5MP": {"reach": 1.08, "forward": 0.18, "push": 0.526},
+      "5HP": {"reach": 2.17, "forward": 0.9, "push": 0.942},
+      "5LK": {"reach": 1.56, "forward": 0.26, "push": 0.645},
+      "5MK": {"reach": 1.87, "forward": 0.37, "push": 0.762},
+      "5HK": {"reach": 1.96, "forward": 0.54, "push": 0.942},
+      "2LP": {"reach": 1.2, "forward": 0, "push": 0.475},
+      "2MP": {"reach": 1.48, "forward": 0.14, "push": 0.508},
+      "2HP": {"reach": 1.65, "forward": 0.21, "push": 0.713},
+      "2LK": {"reach": 1.22, "forward": 0, "push": 0.384},
+      "2MK": {"reach": 1.66, "forward": 0.1, "push": 0.482},
+      "2HK": {"reach": 1.91, "forward": 0.42},
+      "6MP": {"reach": 1.71, "forward": 0.88, "push": 0.426},
+      "4HP": {"reach": 1.13, "forward": 0.37},
+      "6LK": {"reach": 2.35, "forward": 1.25, "push": 0.32},
+      "6HK": {"reach": 2.66, "forward": 1.36, "push": 0.528}
+    },
+    "tested": [
+      {"from": "5MK", "to": "5MP", "result": "whiff"},
+      {"from": "5HK", "to": "2LK", "result": "whiff"},
+      {"from": "5HK", "to": "2LP", "result": "whiff"},
+      {"from": "5HP", "to": "2LP", "result": "whiff"},
+      {"from": "5HK", "to": "5LP", "result": "connects"}
+    ]
+  },
   "aftermath": {
     "fixed_advantage": ["236236K"],
     "juggle_advantage": {"236LK": [36, 46], "236MK": [39, 49], "236HK": [37, 47]},
