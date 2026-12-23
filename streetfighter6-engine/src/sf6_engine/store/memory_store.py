@@ -595,6 +595,7 @@ class SF6DataStore:
         # combo_service がこのモジュールを読み込むため、循環 import を避けてここで読む
         from sf6_engine.combo_recheck import recheck_damage_flags
         from sf6_engine.link_corrections import add_confirmed_links
+        from sf6_engine.spacing_model import annotate_link_spacing
 
         restored = sum(
             recheck_damage_flags(bundle.get("combos") or [], new_masters[slug], scaling)
@@ -606,6 +607,9 @@ class SF6DataStore:
             for slug, bundle in new_links.items()
             if slug in new_masters
         )
+        for slug, bundle in new_links.items():
+            if slug in new_masters:
+                annotate_link_spacing(bundle, new_masters[slug])
 
         # 04_bot_assets のロード
         slug_map = self._read_json(assets_dir / "char_slug_map.json", None)

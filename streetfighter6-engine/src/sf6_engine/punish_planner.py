@@ -47,6 +47,7 @@ from sf6_engine.lethal_service import _resolve_target_hp, _tier2_search
 from sf6_engine.macro_nodes import extract_macro_nodes, synthesize_macro_routes
 from sf6_engine.punish_service import check_punish_data
 from sf6_engine.spatial_carry import estimate_combo_carry
+from sf6_engine.spacing_model import spacing_caution, spacing_hint
 from sf6_engine.store.memory_store import SF6DataStore, get_store
 
 _JUMP_SPD_RE = re.compile(r"(\d+)\s*\+\s*(\d+)\s*\+\s*(\d+)")
@@ -641,6 +642,7 @@ def _evaluate_best_route_for_setup(
                         "side_switch": False,
                         "preconditions": [],
                         "opponent_caution": None,
+                        "spacing": pick.get("spacing"),
                         "spare_frames": punish_window_f - (setup_f + st_f),
                     })
 
@@ -655,6 +657,7 @@ def _evaluate_best_route_for_setup(
         candidates.sort(
             key=lambda r: (
                 0 if r["damage"] >= target_hp else 1,
+                1 if spacing_caution(r) else 0,
                 1 if r["opponent_caution"] else 0,
                 1 if r["requires_burnout"] else 0,
                 -r["damage"],
@@ -665,6 +668,7 @@ def _evaluate_best_route_for_setup(
     else:
         candidates.sort(
             key=lambda r: (
+                1 if spacing_caution(r) else 0,
                 1 if r["opponent_caution"] else 0,
                 -r["damage"],
                 0 if r["source"] == "recorded" else 1,
@@ -766,6 +770,8 @@ def _format_plan_summary(
     )
     if rec_r.get("execution_note"):
         lines.append(f"  実行注記: {rec_r['execution_note']}")
+    if hint := spacing_hint(rec_r):
+        lines.append(f"  {hint}")
 
     lines.append("")
     lines.append("セットアップ別比較（フレーム窓上成立）:")
